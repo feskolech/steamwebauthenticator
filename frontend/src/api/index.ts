@@ -186,7 +186,12 @@ export const steamApi = {
   rejectLogin: (accountId: number, confirmationId: string, nonce?: string) =>
     apiClient.post<{ success: boolean }>(`/api/steamauth/${accountId}/logins/${confirmationId}/reject`, {
       nonce
-    })
+    }),
+  approveQrLogin: (accountId: number, qrUrl: string) =>
+    apiClient.post<{ success: boolean; device: string | null; ip: string | null; location: string | null }>(
+      `/api/steamauth/${accountId}/qr-login/approve`,
+      { qrUrl }
+    )
 };
 
 export const settingsApi = {

@@ -3,7 +3,7 @@ import axios from 'axios';
 import SteamTotp from 'steam-totp';
 import type { MaFile, SteamSessionState } from '../utils/mafile';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { LoginSession } = require('steam-session');
+const { LoginApprover, LoginSession } = require('steam-session');
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { HttpClient } = require('@doctormckay/stdlib/http');
@@ -25,6 +25,17 @@ export type SteamConfirmation = {
   creatorId?: string;
   headline: string;
   summary: string;
+};
+
+export type SteamQrLoginInfo = {
+  ip?: string;
+  deviceFriendlyName?: string;
+  platformType?: number;
+  location?: {
+    city?: string;
+    state?: string;
+    geoloc?: string;
+  };
 };
 
 function steamIdFromCookieToken(value: string | undefined): string | undefined {
@@ -139,6 +150,86 @@ function resolveAccessToken(ma: MaFile, session: SteamSessionState | null): stri
 
 function resolveRefreshToken(ma: MaFile, session: SteamSessionState | null): string | undefined {
   return session?.refreshToken ?? ma.Session?.RefreshToken;
+}
+
+export function normalizeSteamQrChallengeUrl(value: string): string {
+  const url = new URL(value.trim());
+  if (
+    url.protocol !== 'https:' ||
+    url.hostname !== 's.team' ||
+    url.port ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    !/^\/q\/\d+\/\d+\/?$/.test(url.pathname)
+  ) {
+    throw new Error('The QR code is not a valid Steam login challenge.');
+  }
+
+  return url.toString();
+}
+
+async function getMobileAccessToken(
+  ma: MaFile,
+  session: SteamSessionState | null
+): Promise<{ accessToken: string; session: SteamSessionState | null; refreshed: boolean }> {
+  const existingToken = resolveAccessToken(ma, session);
+  if (existingToken && tokenAudiences(existingToken).includes('mobile') && !tokenIsExpiredSoon(existingToken)) {
+    return { accessToken: existingToken, session, refreshed: false };
+  }
+
+  const refreshToken = resolveRefreshToken(ma, session);
+  if (!refreshToken || !tokenAudiences(refreshToken).includes('mobile')) {
+    throw new Error('A current Steam Mobile session is required. Reconnect this account and try again.');
+  }
+
+  const loginSession = new LoginSession(EAuthTokenPlatformType.MobileApp);
+  loginSession.refreshToken = refreshToken;
+  await loginSession.refreshAccessToken();
+
+  if (!loginSession.accessToken) {
+    throw new Error('Steam did not return a mobile access token. Reconnect this account and try again.');
+  }
+
+  return {
+    accessToken: loginSession.accessToken,
+    refreshed: true,
+    session: {
+      ...(session ?? {}),
+      steamid: loginSession.steamID?.getSteamID64?.() ?? resolveSteamId(ma, session),
+      oauthToken: loginSession.accessToken,
+      refreshToken: loginSession.refreshToken ?? refreshToken
+    }
+  };
+}
+
+/**
+ * Approves a QR login that was initiated on another person's Steam client.
+ * The QR challenge and account secrets stay server-side; only request metadata
+ * is returned to the caller for audit/logging.
+ */
+export async function approveSteamQrLogin(params: {
+  ma: MaFile;
+  session: SteamSessionState | null;
+  qrChallengeUrl: string;
+}): Promise<{ info: SteamQrLoginInfo; session: SteamSessionState | null; refreshed: boolean }> {
+  const qrChallengeUrl = normalizeSteamQrChallengeUrl(params.qrChallengeUrl);
+  const mobile = await getMobileAccessToken(params.ma, params.session);
+  const approver = new LoginApprover(mobile.accessToken, params.ma.shared_secret);
+  const info = await approver.getAuthSessionInfo(qrChallengeUrl);
+
+  await approver.approveAuthSession({ qrChallengeUrl, approve: true });
+
+  return {
+    info: {
+      ip: info.ip,
+      deviceFriendlyName: info.deviceFriendlyName,
+      platformType: info.platformType,
+      location: info.location
+    },
+    session: mobile.session,
+    refreshed: mobile.refreshed
+  };
 }
 
 export function hasAutomaticSessionRecovery(ma: MaFile, session: SteamSessionState | null): boolean {

@@ -158,6 +158,42 @@ class BotHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(callback.message.markup_removed)
         self.assertIn('login rejected', callback.message.answers[0]['text'])
 
+    async def test_qr_command_shows_only_owned_account_choices(self):
+        message = FakeMessage('/qr https://s.team/q/1/123')
+        command = SimpleNamespace(args='https://s.team/q/1/123')
+        with patch.object(bot_module, 'get_user_language', AsyncMock(return_value='en')), patch.object(
+            bot_module,
+            'call_backend',
+            AsyncMock(return_value={'requestId': 81, 'accounts': [{'id': 7, 'alias': 'main'}], 'language': 'en'}),
+        ) as call_backend:
+            await bot_module.qr_command(message, command)
+
+        call_backend.assert_awaited_once_with(
+            'POST',
+            '/api/telegram/bot/qr-login/start',
+            {'telegramUserId': '12345', 'qrUrl': 'https://s.team/q/1/123'},
+        )
+        self.assertIn('Choose the Steam account', message.answers[0]['text'])
+        keyboard = message.answers[0]['reply_markup']
+        self.assertEqual(keyboard.inline_keyboard[0][0].callback_data, 'sgq:81:7')
+
+    async def test_qr_button_approves_selected_account_only_once(self):
+        callback = FakeCallback('sgq:81:7')
+        with patch.object(bot_module, 'get_user_language', AsyncMock(return_value='en')), patch.object(
+            bot_module,
+            'call_backend',
+            AsyncMock(return_value={'success': True, 'accountAlias': 'main', 'language': 'en', 'device': 'Chrome'}),
+        ) as call_backend:
+            await bot_module.qr_login_decision(callback)
+
+        call_backend.assert_awaited_once_with(
+            'POST',
+            '/api/telegram/bot/qr-login/approve',
+            {'telegramUserId': '12345', 'requestId': 81, 'accountId': 7},
+        )
+        self.assertTrue(callback.message.markup_removed)
+        self.assertIn('QR login approved for main', callback.message.answers[0]['text'])
+
 
 if __name__ == '__main__':
     unittest.main()

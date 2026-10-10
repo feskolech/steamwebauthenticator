@@ -9,6 +9,37 @@ import { Input } from '../components/ui/Input';
 import { SensitiveActionModal } from '../components/security/SensitiveActionModal';
 import type { Account, AccountFolder, AccountTag, ConfirmationQueueItem } from '../types';
 
+async function decodeQrImage(file: File): Promise<string> {
+  const imageUrl = URL.createObjectURL(file);
+  try {
+    const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const nextImage = new Image();
+      nextImage.onload = () => resolve(nextImage);
+      nextImage.onerror = () => reject(new Error('Unable to open the image'));
+      nextImage.src = imageUrl;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) {
+      throw new Error('Image decoding is unavailable in this browser');
+    }
+    context.drawImage(image, 0, 0);
+    // Load the decoder only when the user uploads an image, not with the main dashboard bundle.
+    const { default: jsQR } = await import('jsqr');
+    const result = jsQR(context.getImageData(0, 0, canvas.width, canvas.height).data, canvas.width, canvas.height, {
+      inversionAttempts: 'attemptBoth'
+    });
+    if (!result?.data) {
+      throw new Error('No QR code was found in this image');
+    }
+    return result.data;
+  } finally {
+    URL.revokeObjectURL(imageUrl);
+  }
+}
+
 export function AccountDetailPage() {
   const { t } = useTranslation();
   const params = useParams<{ id: string }>();
@@ -32,8 +63,10 @@ export function AccountDetailPage() {
   const [sensitiveModalOpen, setSensitiveModalOpen] = useState(false);
   const [sensitiveModalBusy, setSensitiveModalBusy] = useState(false);
   const [sensitiveModalError, setSensitiveModalError] = useState<string | null>(null);
-  const [sensitiveAction, setSensitiveAction] = useState<'session' | 'recovery' | null>(null);
+  const [sensitiveAction, setSensitiveAction] = useState<'session' | 'recovery' | 'qr-login' | null>(null);
   const [organizationBusy, setOrganizationBusy] = useState(false);
+  const [qrUrl, setQrUrl] = useState('');
+  const [qrBusy, setQrBusy] = useState(false);
 
   const load = useCallback(async () => {
     const [accountRes, queueRes, organizationRes] = await Promise.all([
@@ -80,6 +113,14 @@ export function AccountDetailPage() {
         setMessage(t('accountDetail.sessionSaved'));
       }
 
+      if (sensitiveAction === 'qr-login') {
+        setQrBusy(true);
+        const result = await steamApi.approveQrLogin(accountId, qrUrl);
+        const target = [result.device, result.ip, result.location].filter(Boolean).join(' | ');
+        setQrUrl('');
+        setMessage(t('accountDetail.qrLoginApproved', { target: target || t('accountDetail.qrLoginUnknownDevice') }));
+      }
+
       setSensitiveModalOpen(false);
       setSensitiveAction(null);
     } catch (error: any) {
@@ -89,6 +130,9 @@ export function AccountDetailPage() {
         setMessage(nextMessage);
       }
     } finally {
+      if (sensitiveAction === 'qr-login') {
+        setQrBusy(false);
+      }
       setSensitiveModalBusy(false);
     }
   };
@@ -269,6 +313,54 @@ export function AccountDetailPage() {
       </Card>
 
       <Card>
+        <h2 className="mb-2 text-base font-semibold">{t('accountDetail.qrLoginTitle')}</h2>
+        <p className="mb-3 text-sm text-base-500">{t('accountDetail.qrLoginDescription')}</p>
+        <div className="space-y-2">
+          <Input
+            value={qrUrl}
+            placeholder={t('accountDetail.qrLoginUrl')}
+            onChange={(event) => setQrUrl(event.target.value)}
+          />
+          <label className="block text-sm text-base-500">
+            {t('accountDetail.qrLoginImage')}
+            <Input
+              className="mt-1"
+              type="file"
+              accept="image/*"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (!file) {
+                  return;
+                }
+                void (async () => {
+                  setQrBusy(true);
+                  try {
+                    setQrUrl(await decodeQrImage(file));
+                    setMessage(t('accountDetail.qrLoginDecoded'));
+                  } catch (error: any) {
+                    setMessage(error?.message || t('accountDetail.qrLoginDecodeFailed'));
+                  } finally {
+                    setQrBusy(false);
+                    event.target.value = '';
+                  }
+                })();
+              }}
+            />
+          </label>
+          <Button
+            disabled={qrBusy || !qrUrl.trim()}
+            onClick={() => {
+              setSensitiveAction('qr-login');
+              setSensitiveModalError(null);
+              setSensitiveModalOpen(true);
+            }}
+          >
+            {qrBusy ? t('auth.pleaseWait') : t('accountDetail.qrLoginApprove')}
+          </Button>
+        </div>
+      </Card>
+
+      <Card>
         <h2 className="mb-3 text-base font-semibold">{t('accountDetail.steamSessionTitle')}</h2>
         <div className="space-y-2">
           <Input
@@ -404,6 +496,8 @@ export function AccountDetailPage() {
         description={
           sensitiveAction === 'recovery'
             ? t('auth.sensitiveRecoveryDescription')
+            : sensitiveAction === 'qr-login'
+              ? t('auth.sensitiveQrLoginDescription')
             : t('auth.sensitiveSessionDescription')
         }
         busy={sensitiveModalBusy}

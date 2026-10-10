@@ -109,7 +109,7 @@ Open:
 - Account folders and tags with filtering in the accounts view.
 - Telegram OAuth-like login via bot deep-link.
 - Telegram account linking with `/add=<code>`.
-- Telegram commands: `/accounts`, `/codes`, `/confirm <trade_id>`, `/status`.
+- Telegram commands: `/accounts`, `/codes`, `/confirm <trade_id>`, `/qr <Steam QR link>`, `/status`.
 - Passkey/WebAuthn login, including usernameless passkey login when the device supports discoverable credentials.
 - TOTP authenticator app support.
 - Recovery codes for break-glass account recovery.
@@ -249,6 +249,13 @@ Invite-only mode also includes invite code management in the admin panel.
 4. Return to the web page; it polls and creates the session automatically.
 
 Deploy frontend and backend together when changing Telegram login polling, because the flow now requires the `x-telegram-poll-token` header instead of the legacy query-string token.
+
+### Approve a Steam QR login
+1. A person opens a Steam QR login on their device and sends you the QR image or `https://s.team/q/...` link.
+2. In the account detail page, paste/upload the QR and re-enter your SteamGuard Web password; or send the image to the linked Telegram bot / use `/qr <link>`.
+3. Select one of your own Steam accounts in Telegram. The account approves the QR once and the request expires after two minutes.
+
+The QR itself, mobile token, and `.maFile` secrets never leave the server. The web flow requires sensitive-action password confirmation; Telegram only offers accounts owned by the linked Telegram user.
 
 ## Authentication methods
 

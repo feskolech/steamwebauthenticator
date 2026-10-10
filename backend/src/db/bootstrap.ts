@@ -201,6 +201,18 @@ async function ensureSchemaUpgrades(): Promise<void> {
     )`
   );
 
+  await execute(
+    `CREATE TABLE IF NOT EXISTS telegram_qr_login_requests (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      user_id BIGINT UNSIGNED NOT NULL,
+      encrypted_qr_url LONGTEXT NOT NULL,
+      expires_at DATETIME NOT NULL,
+      used_at DATETIME NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT fk_telegram_qr_login_requests_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    )`
+  );
+
   const webauthnChallengeUserNullable = await isColumnNullable('webauthn_challenges', 'user_id');
   if (webauthnChallengeUserNullable === false) {
     await execute('ALTER TABLE webauthn_challenges MODIFY COLUMN user_id BIGINT UNSIGNED NULL');

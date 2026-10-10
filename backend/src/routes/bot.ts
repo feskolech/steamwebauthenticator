@@ -1,10 +1,15 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { env } from '../config/env';
 import { execute, queryRows } from '../db/pool';
-import { decryptForUser } from '../utils/crypto';
+import { decryptForUser, encryptForUser } from '../utils/crypto';
 import { decodeAccountSession, encodeAccountSession } from '../utils/accountSession';
 import { parseMaFile } from '../utils/mafile';
-import { generateSteamCode, respondToConfirmationWithSessionRecovery } from '../services/steamService';
+import {
+  approveSteamQrLogin,
+  generateSteamCode,
+  normalizeSteamQrChallengeUrl,
+  respondToConfirmationWithSessionRecovery
+} from '../services/steamService';
 import { clearSessionExpiredNotifications } from '../services/sessionNotificationService';
 import { wsHub } from '../services/wsHub';
 
@@ -21,6 +26,135 @@ async function botAuth(request: any, reply: any): Promise<void> {
 }
 
 const botRoutes: FastifyPluginAsync = async (app) => {
+  app.post<{
+    Body: { telegramUserId: string; qrUrl: string };
+  }>('/api/telegram/bot/qr-login/start', { preHandler: botAuth }, async (request, reply) => {
+    const users = await queryRows<{ id: number; password_hash: string; language: string }[]>(
+      'SELECT id, password_hash, language FROM users WHERE telegram_user_id = ? LIMIT 1',
+      [request.body.telegramUserId]
+    );
+    const user = users[0];
+    if (!user) {
+      return reply.code(404).send({ message: 'No linked user for telegram id' });
+    }
+
+    let qrUrl: string;
+    try {
+      qrUrl = normalizeSteamQrChallengeUrl(request.body.qrUrl);
+    } catch (error: any) {
+      return reply.code(400).send({ message: error.message });
+    }
+
+    await execute(
+      `UPDATE telegram_qr_login_requests
+       SET used_at = UTC_TIMESTAMP()
+       WHERE user_id = ? AND used_at IS NULL AND expires_at <= UTC_TIMESTAMP()`,
+      [user.id]
+    );
+    const inserted = await execute(
+      `INSERT INTO telegram_qr_login_requests (user_id, encrypted_qr_url, expires_at)
+       VALUES (?, ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 2 MINUTE))`,
+      [user.id, encryptForUser(qrUrl, user.password_hash, user.id)]
+    );
+    const accounts = await queryRows<{ id: number; alias: string }[]>(
+      'SELECT id, alias FROM user_accounts WHERE user_id = ? ORDER BY alias LIMIT 50',
+      [user.id]
+    );
+
+    return { requestId: Number(inserted.insertId), accounts, language: user.language ?? 'en', expiresInSec: 120 };
+  });
+
+  app.post<{
+    Body: { telegramUserId: string; requestId: number; accountId: number };
+  }>('/api/telegram/bot/qr-login/approve', { preHandler: botAuth }, async (request, reply) => {
+    const users = await queryRows<{ id: number; password_hash: string; language: string }[]>(
+      'SELECT id, password_hash, language FROM users WHERE telegram_user_id = ? LIMIT 1',
+      [request.body.telegramUserId]
+    );
+    const user = users[0];
+    if (!user) {
+      return reply.code(404).send({ message: 'No linked user for telegram id' });
+    }
+
+    const requests = await queryRows<{ id: number; encrypted_qr_url: string }[]>(
+      `SELECT id, encrypted_qr_url
+       FROM telegram_qr_login_requests
+       WHERE id = ? AND user_id = ? AND used_at IS NULL AND expires_at > UTC_TIMESTAMP()
+       LIMIT 1`,
+      [request.body.requestId, user.id]
+    );
+    const pending = requests[0];
+    if (!pending) {
+      return reply.code(404).send({ message: 'QR request is invalid or expired' });
+    }
+
+    // Claim before contacting Steam so a callback can never approve the same QR twice.
+    const claimed = await execute(
+      `UPDATE telegram_qr_login_requests
+       SET used_at = UTC_TIMESTAMP()
+       WHERE id = ? AND user_id = ? AND used_at IS NULL AND expires_at > UTC_TIMESTAMP()`,
+      [pending.id, user.id]
+    );
+    if (claimed.affectedRows === 0) {
+      return reply.code(409).send({ message: 'QR request was already used or expired' });
+    }
+
+    const accounts = await queryRows<{ id: number; alias: string; encrypted_ma: string }[]>(
+      'SELECT id, alias, encrypted_ma FROM user_accounts WHERE id = ? AND user_id = ? LIMIT 1',
+      [request.body.accountId, user.id]
+    );
+    const account = accounts[0];
+    if (!account) {
+      return reply.code(404).send({ message: 'Account not found' });
+    }
+
+    try {
+      const ma = parseMaFile(decryptForUser(account.encrypted_ma, user.password_hash, user.id));
+      const sessionRows = await queryRows<{ session_json: string }[]>(
+        'SELECT session_json FROM account_sessions WHERE account_id = ? LIMIT 1',
+        [account.id]
+      );
+      const session = sessionRows[0]
+        ? decodeAccountSession(sessionRows[0].session_json, user.password_hash, user.id)
+        : null;
+      const result = await approveSteamQrLogin({
+        ma,
+        session,
+        qrChallengeUrl: decryptForUser(pending.encrypted_qr_url, user.password_hash, user.id)
+      });
+
+      if (result.refreshed && result.session) {
+        await execute(
+          `INSERT INTO account_sessions (account_id, session_json)
+           VALUES (?, ?)
+           ON DUPLICATE KEY UPDATE session_json = VALUES(session_json)`,
+          [account.id, encodeAccountSession(result.session, user.password_hash, user.id)]
+        );
+        await clearSessionExpiredNotifications(user.id, account.id);
+      }
+
+      const location = [result.info.location?.city, result.info.location?.state, result.info.location?.geoloc]
+        .filter((value): value is string => Boolean(value))
+        .join(', ');
+      await execute(
+        `INSERT INTO logs (user_id, account_id, type, details)
+         VALUES (?, ?, 'login', JSON_OBJECT('action', 'qr_login_approved', 'source', 'telegram', 'device', ?, 'ip', ?, 'location', ?))`,
+        [user.id, account.id, result.info.deviceFriendlyName ?? null, result.info.ip ?? null, location || null]
+      );
+
+      return {
+        success: true,
+        accountAlias: account.alias,
+        device: result.info.deviceFriendlyName ?? null,
+        ip: result.info.ip ?? null,
+        location: location || null,
+        language: user.language ?? 'en'
+      };
+    } catch (error: any) {
+      return reply.code(400).send({ message: error.message || 'Steam QR login approval failed' });
+    }
+  });
+
   app.post<{
     Body: { code: string; telegramUserId: string; username?: string };
   }>('/api/telegram/bot/link', { preHandler: botAuth }, async (request, reply) => {

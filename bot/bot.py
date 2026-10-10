@@ -5,8 +5,16 @@ from typing import Any
 
 import aiohttp
 from aiogram import Bot, Dispatcher
-from aiogram.filters import Command, CommandStart
-from aiogram.types import CallbackQuery, Message
+from aiogram import F
+from aiogram.filters import Command, CommandObject, CommandStart
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+
+try:
+    import cv2
+    import numpy as np
+except ImportError:  # Allows bot command tests to run without optional image wheels.
+    cv2 = None
+    np = None
 
 logging.basicConfig(level=logging.INFO)
 
@@ -29,6 +37,8 @@ TEXT = {
             '/accounts - list Steam accounts\n'
             '/codes - get auth codes\n'
             '/confirm <trade_id> - confirm pending trade\n'
+            '/qr <Steam QR link> - approve a Steam login QR\n'
+            'You can also send a Steam login QR screenshot\n'
             '/status - bot/backend status'
         ),
         'bot_active': 'SteamGuard Bot is active. Use /accounts, /codes or /add=<code> from web settings.',
@@ -51,7 +61,13 @@ TEXT = {
         'action_failed': 'Action failed: {error}',
         'linked': 'Telegram account linked successfully.',
         'link_failed': 'Link failed: {error}',
-        'unknown_command': 'Unknown command. Use /accounts, /codes, /confirm or /add=<code>.',
+        'qr_usage': 'Send a Steam login QR screenshot or use /qr <https://s.team/q/...>.',
+        'qr_decoding_failed': 'Could not read a Steam QR code from this image.',
+        'qr_choose_account': 'Choose the Steam account that should approve this QR login. The request expires in 2 minutes.',
+        'qr_no_accounts': 'No Steam accounts are available to approve this QR login.',
+        'qr_approved': 'QR login approved for {account}. {target}',
+        'qr_failed': 'QR login failed: {error}',
+        'unknown_command': 'Unknown command. Use /accounts, /codes, /confirm, /qr or /add=<code>.',
     },
     'ru': {
         'login_approved': 'Вход подтверждён. Вернитесь в SteamGuard Web и дождитесь автологина.',
@@ -63,6 +79,8 @@ TEXT = {
             '/accounts - список Steam-аккаунтов\n'
             '/codes - получить коды\n'
             '/confirm <trade_id> - подтвердить ожидающий трейд\n'
+            '/qr <Steam QR ссылка> - подтвердить QR-вход Steam\n'
+            'Также можно отправить скриншот QR входа Steam\n'
             '/status - статус бота/бэкенда'
         ),
         'bot_active': 'Бот SteamGuard активен. Используйте /accounts, /codes или /add=<code> из настроек веба.',
@@ -85,7 +103,13 @@ TEXT = {
         'action_failed': 'Ошибка действия: {error}',
         'linked': 'Telegram успешно привязан.',
         'link_failed': 'Ошибка привязки: {error}',
-        'unknown_command': 'Неизвестная команда. Используйте /accounts, /codes, /confirm или /add=<code>.',
+        'qr_usage': 'Отправьте скриншот QR входа Steam или используйте /qr <https://s.team/q/...>.',
+        'qr_decoding_failed': 'Не удалось распознать Steam QR-код на изображении.',
+        'qr_choose_account': 'Выберите Steam-аккаунт, который должен подтвердить этот QR-вход. Запрос истечёт через 2 минуты.',
+        'qr_no_accounts': 'Нет Steam-аккаунтов для подтверждения этого QR-входа.',
+        'qr_approved': 'QR-вход подтверждён для {account}. {target}',
+        'qr_failed': 'Ошибка QR-входа: {error}',
+        'unknown_command': 'Неизвестная команда. Используйте /accounts, /codes, /confirm, /qr или /add=<code>.',
     },
 }
 
@@ -121,6 +145,46 @@ async def call_backend(method: str, path: str, payload: dict[str, Any] | None = 
                 message = data.get('message') if isinstance(data, dict) else str(data)
                 raise RuntimeError(message)
             return data
+
+
+def decode_qr_image(raw_image: bytes) -> str | None:
+    if cv2 is None or np is None:
+        return None
+    image = cv2.imdecode(np.frombuffer(raw_image, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        return None
+
+    decoded, _points, _straight_qrcode = cv2.QRCodeDetector().detectAndDecode(image)
+    return decoded.strip() if decoded else None
+
+
+async def start_qr_login(message: Message, qr_url: str, lang: str) -> None:
+    try:
+        result = await call_backend(
+            'POST',
+            '/api/telegram/bot/qr-login/start',
+            {'telegramUserId': str(message.from_user.id), 'qrUrl': qr_url},
+        )
+        accounts = result.get('accounts', [])
+        if not accounts:
+            await message.answer(tr(lang, 'qr_no_accounts'))
+            return
+
+        request_id = int(result['requestId'])
+        keyboard = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text=str(account['alias']),
+                        callback_data=f"sgq:{request_id}:{int(account['id'])}",
+                    )
+                ]
+                for account in accounts
+            ]
+        )
+        await message.answer(tr(result.get('language'), 'qr_choose_account'), reply_markup=keyboard)
+    except Exception as err:  # noqa: BLE001
+        await message.answer(tr(lang, 'qr_failed', error=err))
 
 
 @dp.message(CommandStart(deep_link=True))
@@ -254,7 +318,68 @@ async def confirm(message: Message) -> None:
         await message.answer(tr(lang, 'confirm_failed', error=err))
 
 
-@dp.callback_query()
+@dp.message(Command('qr'))
+async def qr_command(message: Message, command: CommandObject) -> None:
+    lang = await get_user_language(message.from_user.id)
+    qr_url = (command.args or '').strip()
+    if not qr_url:
+        await message.answer(tr(lang, 'qr_usage'))
+        return
+    await start_qr_login(message, qr_url, lang)
+
+
+@dp.message(F.photo)
+async def qr_photo(message: Message) -> None:
+    lang = await get_user_language(message.from_user.id)
+    if bot is None or not message.photo:
+        await message.answer(tr(lang, 'qr_decoding_failed'))
+        return
+
+    try:
+        photo = message.photo[-1]
+        file = await bot.get_file(photo.file_id)
+        content = await bot.download_file(file.file_path)
+        qr_url = decode_qr_image(content.read())
+    except Exception:  # noqa: BLE001
+        qr_url = None
+
+    if not qr_url:
+        await message.answer(tr(lang, 'qr_decoding_failed'))
+        return
+
+    await start_qr_login(message, qr_url, lang)
+
+
+@dp.callback_query(F.data.startswith('sgq:'))
+async def qr_login_decision(callback: CallbackQuery) -> None:
+    lang = await get_user_language(callback.from_user.id)
+    parts = (callback.data or '').split(':')
+    if len(parts) != 3 or not parts[1].isdigit() or not parts[2].isdigit():
+        await callback.answer(tr(lang, 'invalid_payload'), show_alert=True)
+        return
+
+    try:
+        result = await call_backend(
+            'POST',
+            '/api/telegram/bot/qr-login/approve',
+            {
+                'telegramUserId': str(callback.from_user.id),
+                'requestId': int(parts[1]),
+                'accountId': int(parts[2]),
+            },
+        )
+        await callback.answer(tr(lang, 'done'))
+        if callback.message is not None:
+            await callback.message.edit_reply_markup(reply_markup=None)
+            target = ' | '.join(str(item) for item in [result.get('device'), result.get('ip'), result.get('location')] if item)
+            await callback.message.answer(
+                tr(result.get('language'), 'qr_approved', account=result.get('accountAlias', 'Steam'), target=target or 'OK')
+            )
+    except Exception as err:  # noqa: BLE001
+        await callback.answer(tr(lang, 'qr_failed', error=err), show_alert=True)
+
+
+@dp.callback_query(F.data.startswith('sgl:'))
 async def inline_login_decision(callback: CallbackQuery) -> None:
     lang = await get_user_language(callback.from_user.id)
     data = callback.data or ''

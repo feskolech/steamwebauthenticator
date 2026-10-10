@@ -3,7 +3,9 @@ import { execute, queryRows } from '../db/pool';
 import { decryptForUser } from '../utils/crypto';
 import { decodeAccountSession, encodeAccountSession } from '../utils/accountSession';
 import { parseMaFile, type SteamSessionState } from '../utils/mafile';
+import { requireSensitiveAuth } from '../utils/sensitiveAuth';
 import {
+  approveSteamQrLogin,
   generateSteamCode,
   listConfirmationsWithSessionRecovery,
   respondToConfirmationWithSessionRecovery
@@ -185,6 +187,52 @@ async function expireOldPending(accountId: number): Promise<void> {
 }
 
 const steamRoutes: FastifyPluginAsync = async (app) => {
+  app.post<{
+    Params: { accountId: string };
+    Body: { qrUrl?: string };
+  }>('/api/steamauth/:accountId/qr-login/approve', { preHandler: app.authenticate }, async (request, reply) => {
+    if (!requireSensitiveAuth(request, reply)) {
+      return;
+    }
+
+    const accountId = Number(request.params.accountId);
+    const qrUrl = request.body.qrUrl?.trim();
+    if (!Number.isSafeInteger(accountId) || accountId <= 0 || !qrUrl || qrUrl.length > 512) {
+      return reply.code(400).send({ message: 'A valid Steam login QR is required' });
+    }
+
+    try {
+      const account = await getAccountBundle(request.user.id, accountId);
+      const ma = parseMaFile(decryptForUser(account.encrypted_ma, account.password_hash, account.user_id));
+      const session = await getSession(accountId, account.password_hash, account.user_id);
+      const result = await approveSteamQrLogin({ ma, session, qrChallengeUrl: qrUrl });
+
+      if (result.refreshed && result.session) {
+        await storeSession(accountId, result.session, account.password_hash, account.user_id);
+        await clearSessionExpiredNotifications(request.user.id, accountId);
+      }
+
+      const location = [result.info.location?.city, result.info.location?.state, result.info.location?.geoloc]
+        .filter((value): value is string => Boolean(value))
+        .join(', ');
+
+      await execute(
+        `INSERT INTO logs (user_id, account_id, type, details)
+         VALUES (?, ?, 'login', JSON_OBJECT('action', 'qr_login_approved', 'device', ?, 'ip', ?, 'location', ?))`,
+        [request.user.id, accountId, result.info.deviceFriendlyName ?? null, result.info.ip ?? null, location || null]
+      );
+
+      return {
+        success: true,
+        device: result.info.deviceFriendlyName ?? null,
+        ip: result.info.ip ?? null,
+        location: location || null
+      };
+    } catch (error: any) {
+      return reply.code(400).send({ message: error.message || 'Steam QR login approval failed' });
+    }
+  });
+
   app.get<{ Params: { accountId: string } }>(
     '/api/steamauth/:accountId/trades',
     { preHandler: app.authenticate },
