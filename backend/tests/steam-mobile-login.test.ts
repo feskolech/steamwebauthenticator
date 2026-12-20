@@ -4,6 +4,7 @@ jest.mock('steam-session', () => {
     static instances: any[] = [];
     static behavior: Record<string, (self: any, ...args: any[]) => any> = {};
     platform: number;
+    loginTimeout = 30000;
     accessToken: string | null = null;
     refreshToken: string | null = null;
     _startSessionResponse: any = null;
@@ -138,6 +139,52 @@ describe('loginMobile', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+describe('loginMobile library timeout', () => {
+  it('sets loginTimeout before starting so the guard-code retry survives a ~30s wait', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      // 500 ms into a TOTP window: the retry waits ~30.5 s, longer than steam-session's 30 s default.
+      jest.setSystemTime(new Date(Math.floor(Date.now() / 30_000) * 30_000 + 500));
+      let timeoutAtStart: number | undefined;
+      FakeLoginSession.behavior.startWithCredentials = (self: any) => {
+        timeoutAtStart = self.loginTimeout;
+        // Like the real library: polling starts now and emits `timeout` after loginTimeout ms.
+        setTimeout(() => self.emit('timeout'), self.loginTimeout);
+        return { actionRequired: true, validActions: [{ type: 3 }, { type: 4 }] };
+      };
+      FakeLoginSession.behavior.submitSteamGuardCode = (self: any) => authenticateSoon(self);
+
+      const promise = loginMobile({ accountName: 'main', password: 'pw', sharedSecret: 's' });
+      promise.catch(() => undefined);
+      await jest.advanceTimersByTimeAsync(32_000);
+
+      await expect(promise).resolves.toMatchObject({ refreshToken: 'mobile-refresh' });
+      expect(timeoutAtStart).toBeGreaterThanOrEqual(30_000 + 30_000);
+      expect(FakeLoginSession.instances[0].submitSteamGuardCode).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('sets loginTimeout on the passwordless QR session before starting it', async () => {
+    let timeoutAtStart: number | undefined;
+    FakeLoginSession.behavior.startWithQR = (self: any) => {
+      timeoutAtStart = self.loginTimeout;
+      self._startSessionResponse = { clientId: '1', version: 1 };
+      return { actionRequired: true };
+    };
+    (respondToConfirmation as jest.Mock).mockImplementation(async () => {
+      authenticateSoon(FakeLoginSession.instances[0]);
+      return true;
+    });
+    await loginMobileWithoutPassword({
+      ma: { account_name: 'main', shared_secret: 's', identity_secret: 'i' },
+      session: { steamid: '76561198000000001', oauthToken: 'web' }
+    });
+    expect(timeoutAtStart).toBeGreaterThan(30_000);
   });
 });
 

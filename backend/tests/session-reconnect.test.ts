@@ -204,4 +204,24 @@ describe('health alerts', () => {
     expect(texts).toHaveLength(2);
     expect(texts[1]).toContain('Steam отозвал сессию');
   });
+
+  it('broken -> attention -> broken produces two broken alerts', async () => {
+    health = healthRow({ status: 'broken', reason: 'revoked', failCount: 1 });
+    sessionEvents.emit('transition', { accountId: 7, userId: 3, from: 'ok', to: 'broken', reason: 'revoked' });
+    await drainHealthAlerts();
+    expect(health).toMatchObject({ notifiedStatus: 'broken' });
+
+    health = { ...(health as HealthRow), status: 'attention', reason: 'client_token', failCount: 0 };
+    sessionEvents.emit('transition', { accountId: 7, userId: 3, from: 'broken', to: 'attention', reason: 'client_token' });
+    await drainHealthAlerts();
+    expect(health).toMatchObject({ notifiedStatus: 'attention' });
+
+    health = { ...(health as HealthRow), status: 'broken', reason: 'revoked', failCount: 1 };
+    sessionEvents.emit('transition', { accountId: 7, userId: 3, from: 'attention', to: 'broken', reason: 'revoked' });
+    await drainHealthAlerts();
+
+    const texts = (sendTelegramMessage as jest.Mock).mock.calls.map((c) => c[1]);
+    expect(texts).toHaveLength(2);
+    expect(texts.every((t: string) => t.includes('Steam отозвал сессию'))).toBe(true);
+  });
 });

@@ -9,6 +9,11 @@ const EAuthTokenPlatformType = require('steam-session/dist/enums-steam/EAuthToke
 const AUTH_TIMEOUT_MS = 30_000;
 const TOTP_WINDOW_MS = 30_000;
 const TOTP_WINDOW_MARGIN_MS = 1_000;
+/**
+ * steam-session's own poll timeout (default 30 s) starts when polling starts, which can be before our
+ * guard-code retry wait: it must cover our auth wait plus one TOTP window. Must be set before start*().
+ */
+const LIBRARY_LOGIN_TIMEOUT_MS = AUTH_TIMEOUT_MS + TOTP_WINDOW_MS + 5_000;
 const GUARD_TYPE_DEVICE_CODE = 3;
 const ERESULT_INVALID_PASSWORD = 5;
 const ERESULT_RATE_LIMIT_EXCEEDED = 84;
@@ -140,6 +145,7 @@ export async function loginMobile(params: {
   sharedSecret: string;
 }): Promise<SteamSessionState> {
   const loginSession = new LoginSession(EAuthTokenPlatformType.MobileApp);
+  loginSession.loginTimeout = LIBRARY_LOGIN_TIMEOUT_MS;
   const waitForAuthentication = trackAuthentication(loginSession);
   try {
     const start = await loginSession.startWithCredentials({
@@ -182,6 +188,7 @@ export async function loginMobileWithoutPassword(params: {
   session: SteamSessionState | null;
 }): Promise<SteamSessionState> {
   const loginSession = new LoginSession(EAuthTokenPlatformType.MobileApp);
+  loginSession.loginTimeout = LIBRARY_LOGIN_TIMEOUT_MS;
   const waitForAuthentication = trackAuthentication(loginSession);
   try {
     await loginSession.startWithQR();

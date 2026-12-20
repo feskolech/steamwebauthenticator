@@ -64,14 +64,14 @@ async function notifyRecovered(t: SessionTransition, owner: OwnerRow): Promise<v
 }
 
 /**
- * One alert per broken/recovered transition. Runs under the account lock so the
+ * One alert per broken transition, a recovery message for broken -> ok. Runs under the account lock so the
  * notified_status check-and-set cannot interleave with health writes or a duplicate event;
  * the current row (not the event) decides, so stale or repeated events are dropped.
  */
 async function handleTransition(t: SessionTransition): Promise<void> {
   const goingBroken = t.to === 'broken';
-  const recovering = t.from === 'broken' && t.to === 'ok';
-  if (!goingBroken && !recovering) {
+  const leavingBroken = t.from === 'broken' && t.to !== 'broken';
+  if (!goingBroken && !leavingBroken) {
     return;
   }
 
@@ -85,22 +85,31 @@ async function handleTransition(t: SessionTransition): Promise<void> {
       if (goingBroken && row.notifiedStatus === 'broken') {
         return;
       }
-      // Only announce a recovery the owner was told about (pairs with a broken alert).
-      if (recovering && row.notifiedStatus !== 'broken') {
+      // Only act on leaving a broken state the owner was told about (pairs with a broken alert).
+      if (leavingBroken && row.notifiedStatus !== 'broken') {
         return;
       }
 
-      const owner = await loadOwner(t);
-      if (!owner) {
-        return;
-      }
       if (goingBroken) {
+        const owner = await loadOwner(t);
+        if (!owner) {
+          return;
+        }
         await notifyBroken(t, owner);
         await markNotified(t.accountId, 'broken');
-      } else {
-        await notifyRecovered(t, owner);
-        await markNotified(t.accountId, 'ok');
+        return;
       }
+
+      // Any exit from broken re-arms the broken alert; only broken -> ok gets the recovery message.
+      if (t.to === 'ok') {
+        const owner = await loadOwner(t);
+        if (owner) {
+          await notifyRecovered(t, owner);
+        }
+      } else {
+        await clearSessionExpiredNotifications(t.userId, t.accountId);
+      }
+      await markNotified(t.accountId, t.to);
     },
     ALERT_LOCK_OPTS
   );
