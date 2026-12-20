@@ -17,6 +17,11 @@ const EAuthTokenPlatformType = require('steam-session/dist/enums-steam/EAuthToke
 const AUTH_SESSION_ID_PREFIX = 'auth:';
 const AUTH_SESSION_NONCE_PREFIX = 'authsession:';
 const SESSION_REFRESH_SKEW_SEC = 60;
+const ACCESS_TOKEN_REFRESH_SKEW_SEC = 300;
+const RENEW_WINDOW_SEC = 30 * 86400;
+const RENEW_CHECK_INTERVAL_SEC = 86400;
+
+export type TokenPlatform = 'MobileApp' | 'SteamClient' | 'WebBrowser';
 
 export type SteamConfirmation = {
   id: string;
@@ -89,7 +94,7 @@ function parseCookieValue(cookies: string[], name: string): string | undefined {
   return undefined;
 }
 
-function tokenExp(token: string | undefined): number | null {
+export function tokenExp(token: string | undefined): number | null {
   if (!token || token.split('.').length < 2) {
     return null;
   }
@@ -102,7 +107,7 @@ function tokenExp(token: string | undefined): number | null {
   }
 }
 
-function tokenAudiences(token: string | undefined): string[] {
+export function tokenAudiences(token: string | undefined): string[] {
   if (!token || token.split('.').length < 2) {
     return [];
   }
@@ -113,6 +118,67 @@ function tokenAudiences(token: string | undefined): string[] {
   } catch {
     return [];
   }
+}
+
+export function platformForToken(token: string | undefined): TokenPlatform {
+  const audiences = tokenAudiences(token);
+  if (audiences.includes('mobile')) {
+    return 'MobileApp';
+  }
+  if (audiences.includes('client')) {
+    return 'SteamClient';
+  }
+  return 'WebBrowser';
+}
+
+function nowSec(): number {
+  return Math.floor(Date.now() / 1000);
+}
+
+function renewDue(refreshToken: string, session: SteamSessionState | null, now: number): boolean {
+  if (platformForToken(refreshToken) === 'WebBrowser') {
+    return false;
+  }
+  const exp = tokenExp(refreshToken);
+  if (!exp || exp - now >= RENEW_WINDOW_SEC) {
+    return false;
+  }
+  return now - (session?.renewCheckedAt ?? 0) >= RENEW_CHECK_INTERVAL_SEC;
+}
+
+export function sessionNeedsRefresh(
+  ma: MaFile,
+  session: SteamSessionState | null,
+  now: number = nowSec()
+): boolean {
+  const refreshToken = resolveRefreshToken(ma, session);
+  if (!refreshToken) {
+    return false;
+  }
+  if (!session?.steamLoginSecure || !session?.sessionid) {
+    return true;
+  }
+  if (renewDue(refreshToken, session, now)) {
+    return true;
+  }
+  const expiresSoon = (token: string | undefined) => {
+    const exp = tokenExp(token);
+    return Boolean(exp) && (exp as number) <= now + ACCESS_TOKEN_REFRESH_SKEW_SEC;
+  };
+  return expiresSoon(resolveAccessToken(ma, session)) || expiresSoon(session.steamLoginSecure);
+}
+
+export function canApproveQr(
+  ma: MaFile,
+  session: SteamSessionState | null,
+  now: number = nowSec()
+): boolean {
+  const refreshToken = resolveRefreshToken(ma, session);
+  if (!refreshToken || !tokenAudiences(refreshToken).includes('mobile')) {
+    return false;
+  }
+  const exp = tokenExp(refreshToken);
+  return !exp || exp > now;
 }
 
 function tokenIsExpiredSoon(token: string | undefined, skewSec = SESSION_REFRESH_SKEW_SEC): boolean {
@@ -183,24 +249,12 @@ async function getMobileAccessToken(
     throw new Error('A current Steam Mobile session is required. Reconnect this account and try again.');
   }
 
-  const loginSession = new LoginSession(EAuthTokenPlatformType.MobileApp);
-  loginSession.refreshToken = refreshToken;
-  await loginSession.refreshAccessToken();
-
-  if (!loginSession.accessToken) {
+  const refreshed = await refreshSteamSession(ma, session);
+  if (!refreshed.oauthToken || !tokenAudiences(refreshed.oauthToken).includes('mobile')) {
     throw new Error('Steam did not return a mobile access token. Reconnect this account and try again.');
   }
 
-  return {
-    accessToken: loginSession.accessToken,
-    refreshed: true,
-    session: {
-      ...(session ?? {}),
-      steamid: loginSession.steamID?.getSteamID64?.() ?? resolveSteamId(ma, session),
-      oauthToken: loginSession.accessToken,
-      refreshToken: loginSession.refreshToken ?? refreshToken
-    }
-  };
+  return { accessToken: refreshed.oauthToken, refreshed: true, session: refreshed };
 }
 
 /**
@@ -357,20 +411,6 @@ export async function isIncomingOnlyTradeOffer(params: {
   }
 }
 
-function shouldAttemptSessionRefresh(ma: MaFile, session: SteamSessionState | null): boolean {
-  const refreshToken = resolveRefreshToken(ma, session);
-  if (!refreshToken) {
-    return false;
-  }
-
-  const accessToken = resolveAccessToken(ma, session);
-  if (!session?.steamLoginSecure || !session?.sessionid) {
-    return true;
-  }
-
-  return tokenIsExpiredSoon(accessToken) || tokenIsExpiredSoon(session.steamLoginSecure);
-}
-
 function isSteamSessionExpiredError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '');
   const normalized = message.toLowerCase();
@@ -489,26 +529,34 @@ function createAuthSessionSummary(info: any): string {
   return parts.join(' | ');
 }
 
-async function refreshSteamSession(
+export async function refreshSteamSession(
   ma: MaFile,
-  session: SteamSessionState | null
+  session: SteamSessionState | null,
+  opts: { now?: number } = {}
 ): Promise<SteamSessionState> {
   const refreshToken = resolveRefreshToken(ma, session);
   if (!refreshToken) {
     throw new Error('Steam session expired. Open account details and update session.');
   }
 
-  const audiences = tokenAudiences(refreshToken);
-  const isMobileRefreshToken = audiences.includes('mobile');
-  const platformType = isMobileRefreshToken
-    ? EAuthTokenPlatformType.MobileApp
-    : EAuthTokenPlatformType.WebBrowser;
-
-  const loginSession = new LoginSession(platformType);
+  const now = opts.now ?? nowSec();
+  const platform = platformForToken(refreshToken);
+  const loginSession = new LoginSession(EAuthTokenPlatformType[platform]);
   loginSession.refreshToken = refreshToken;
 
-  if (isMobileRefreshToken) {
-    await loginSession.renewRefreshToken();
+  let renewCheckedAt = session?.renewCheckedAt;
+  if (renewDue(refreshToken, session, now)) {
+    renewCheckedAt = now;
+    try {
+      await loginSession.renewRefreshToken();
+    } catch {
+      // Renewal is best-effort; the current refresh token is still valid.
+    }
+  }
+
+  if (platform === 'MobileApp') {
+    // Mobile access tokens carry the `mobile` audience required for QR approval.
+    await loginSession.refreshAccessToken();
   }
 
   const cookies = await loginSession.getWebCookies();
@@ -529,7 +577,8 @@ async function refreshSteamSession(
       loginSession.accessToken ??
       accessTokenFromCookieToken(steamLoginSecure) ??
       session?.oauthToken,
-    refreshToken: loginSession.refreshToken ?? refreshToken
+    refreshToken: loginSession.refreshToken ?? refreshToken,
+    ...(renewCheckedAt !== undefined ? { renewCheckedAt } : {})
   };
 }
 
@@ -785,7 +834,7 @@ export async function listConfirmationsWithSessionRecovery(
   let nextSession = session;
   let refreshed = false;
 
-  if (shouldAttemptSessionRefresh(ma, session)) {
+  if (sessionNeedsRefresh(ma, session)) {
     nextSession = await refreshSteamSession(ma, session);
     refreshed = true;
   }
@@ -841,7 +890,7 @@ export async function respondToConfirmationWithSessionRecovery(params: {
   let nextSession = params.session;
   let refreshed = false;
 
-  if (shouldAttemptSessionRefresh(params.ma, params.session)) {
+  if (sessionNeedsRefresh(params.ma, params.session)) {
     nextSession = await refreshSteamSession(params.ma, params.session);
     refreshed = true;
   }
