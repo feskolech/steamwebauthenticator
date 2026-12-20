@@ -846,32 +846,6 @@ export async function listConfirmations(
   return Array.from(merged.values());
 }
 
-export async function listConfirmationsWithSessionRecovery(
-  ma: MaFile,
-  session: SteamSessionState | null
-): Promise<{ confirmations: SteamConfirmation[]; session: SteamSessionState | null; refreshed: boolean }> {
-  let nextSession = session;
-  let refreshed = false;
-
-  if (sessionNeedsRefresh(ma, session)) {
-    nextSession = await refreshSteamSession(ma, session);
-    refreshed = true;
-  }
-
-  try {
-    const confirmations = await listConfirmations(ma, nextSession);
-    return { confirmations, session: nextSession, refreshed };
-  } catch (error) {
-    if (refreshed || !isSteamSessionExpiredError(error) || !resolveRefreshToken(ma, nextSession)) {
-      throw error;
-    }
-
-    nextSession = await refreshSteamSession(ma, nextSession);
-    const confirmations = await listConfirmations(ma, nextSession);
-    return { confirmations, session: nextSession, refreshed: true };
-  }
-}
-
 export async function respondToConfirmation(params: {
   ma: MaFile;
   session: SteamSessionState | null;
@@ -897,39 +871,4 @@ export async function respondToConfirmation(params: {
   });
 
   return Boolean(response.success);
-}
-
-export async function respondToConfirmationWithSessionRecovery(params: {
-  ma: MaFile;
-  session: SteamSessionState | null;
-  confirmationId: string;
-  nonce: string;
-  accept: boolean;
-}): Promise<{ success: boolean; session: SteamSessionState | null; refreshed: boolean }> {
-  let nextSession = params.session;
-  let refreshed = false;
-
-  if (sessionNeedsRefresh(params.ma, params.session)) {
-    nextSession = await refreshSteamSession(params.ma, params.session);
-    refreshed = true;
-  }
-
-  try {
-    const success = await respondToConfirmation({
-      ...params,
-      session: nextSession
-    });
-    return { success, session: nextSession, refreshed };
-  } catch (error) {
-    if (refreshed || !isSteamSessionExpiredError(error) || !resolveRefreshToken(params.ma, nextSession)) {
-      throw error;
-    }
-
-    nextSession = await refreshSteamSession(params.ma, nextSession);
-    const success = await respondToConfirmation({
-      ...params,
-      session: nextSession
-    });
-    return { success, session: nextSession, refreshed: true };
-  }
 }
