@@ -182,6 +182,11 @@ export async function saveHealth(accountId: number, row: HealthRow): Promise<voi
   );
 }
 
+/** Makes the poller check this account on its next cycle (e.g. after a manual session update). */
+export async function pollSoon(accountId: number, now: Date = new Date()): Promise<void> {
+  await execute('UPDATE account_session_health SET next_poll_at = ? WHERE account_id = ?', [now, accountId]);
+}
+
 export function toApiHealth(
   row: HealthRow | null,
   canApproveQr: boolean,

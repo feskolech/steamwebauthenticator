@@ -18,7 +18,7 @@ import {
   reconnectWithoutPassword,
   reconnectWithPassword
 } from '../services/steamSessionManager';
-import type { SessionHealth } from '../services/sessionHealth';
+import { pollSoon, type SessionHealth } from '../services/sessionHealth';
 import { forceSaveSession, loadSession, type AccountRef } from '../services/sessionStore';
 import { withAccountLock } from '../utils/accountLock';
 import { sanitizeErrorForLog, sendApiError } from '../utils/apiErrors';
@@ -590,6 +590,8 @@ const accountRoutes: FastifyPluginAsync = async (app) => {
           // Keep the stored refresh token unless a new one was supplied: dropping it disables self-healing.
           refreshToken: request.body.refreshToken || stored.session?.refreshToken
         });
+        // Re-check right away (the poll records recovery or failure) instead of waiting out a back-off of up to 1 h.
+        await pollSoon(accountId);
       });
     } catch (error) {
       return sendApiError(request, reply, error);

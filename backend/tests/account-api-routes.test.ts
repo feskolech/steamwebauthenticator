@@ -707,11 +707,16 @@ describe('account and bot API routes', () => {
     );
     expect(executeMock).toHaveBeenNthCalledWith(
       2,
+      expect.stringContaining('UPDATE account_session_health SET next_poll_at'),
+      [expect.any(Date), 11]
+    );
+    expect(executeMock).toHaveBeenNthCalledWith(
+      3,
       expect.stringContaining("type = 'steam_session_expired'"),
       [USER_ID, 11]
     );
     expect(executeMock).toHaveBeenNthCalledWith(
-      3,
+      4,
       expect.stringContaining('session_updated'),
       [USER_ID, 11]
     );
@@ -755,6 +760,42 @@ describe('account and bot API routes', () => {
     expect(write).toBeDefined();
     const saved = decodeAccountSession((write![1] as unknown[])[1] as string, PASSWORD_HASH, USER_ID);
     expect(saved).toMatchObject({ sessionid: 'new-session', refreshToken: 'stored-refresh', oauthToken: 'new-token' });
+
+    await app.close();
+  });
+
+  it('manual session update makes the account due for polling right away', async () => {
+    const queryRowsMock = queryRows as jest.MockedFunction<typeof queryRows>;
+    const executeMock = execute as jest.MockedFunction<typeof execute>;
+    queryRowsMock.mockImplementation((async (sql: string) => {
+      if (sql.includes('FROM users WHERE id')) return [{ id: USER_ID, password_hash: PASSWORD_HASH }];
+      if (sql.includes('FROM user_accounts a')) return [accountRow()];
+      return [];
+    }) as never);
+    executeMock.mockResolvedValue({ affectedRows: 1 } as never);
+
+    const before = Date.now();
+    const app = await buildApp();
+    const csrf = await csrfContext(app);
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/accounts/11/session',
+      headers: {
+        cookie: `${sessionCookie({ id: USER_ID, email: 'user@example.com', role: 'user' })}; ${sensitiveCookie()}; ${csrf.csrfCookie}`,
+        'csrf-token': csrf.csrfToken
+      },
+      payload: { steamid: '76561198000000001', steamLoginSecure: '76561198000000001||t', sessionid: 's' }
+    });
+
+    expect(response.statusCode).toBe(200);
+    const sqls = executeMock.mock.calls.map(([sql]) => String(sql));
+    const saveIdx = sqls.findIndex((sql) => sql.includes('INSERT INTO account_sessions'));
+    const pollIdx = sqls.findIndex((sql) => /UPDATE account_session_health\s+SET next_poll_at/.test(sql));
+    expect(pollIdx).toBeGreaterThan(saveIdx);
+    const [, params] = executeMock.mock.calls[pollIdx] as [string, unknown[]];
+    expect(params[1]).toBe(11);
+    expect((params[0] as Date).getTime()).toBeGreaterThanOrEqual(before);
+    expect((params[0] as Date).getTime()).toBeLessThanOrEqual(Date.now());
 
     await app.close();
   });
