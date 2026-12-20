@@ -1,4 +1,4 @@
-import type { FastifyPluginAsync } from 'fastify';
+import type { FastifyPluginAsync, FastifyReply } from 'fastify';
 import { execute, queryRows } from '../db/pool';
 import { decryptForUser, encryptForUser } from '../utils/crypto';
 import { encodeAccountSession } from '../utils/accountSession';
@@ -8,12 +8,13 @@ import { generateSteamCode } from '../services/steamService';
 import { guardWriteByIp } from '../middleware/rateLimiters';
 import {
   finishSteamEnrollment,
-  refreshSteamLoginSession,
   startSteamEnrollment,
   SteamEnrollmentError
 } from '../services/steamEnrollmentService';
 import { listAccountTagsByAccountIds } from '../services/accountOrganizationService';
 import { clearSessionExpiredNotifications } from '../services/sessionNotificationService';
+import { reconnectWithoutPassword, reconnectWithPassword } from '../services/steamSessionManager';
+import { SessionBusyError } from '../utils/accountLock';
 
 type AccountRow = {
   id: number;
@@ -70,6 +71,34 @@ async function getAccountByOwner(userId: number, accountId: number): Promise<Acc
   }
 
   return account;
+}
+
+/** Bookkeeping shared by reconnect and upgrade; returns the account's steamid. */
+async function afterReconnect(ref: { accountId: number; userId: number }): Promise<string | null> {
+  await clearSessionExpiredNotifications(ref.userId, ref.accountId);
+  await execute(
+    "INSERT INTO logs (user_id, account_id, type, details) VALUES (?, ?, 'system', JSON_OBJECT('event', 'session_updated'))",
+    [ref.userId, ref.accountId]
+  );
+  const rows = await queryRows<{ steamid: string | null }[]>(
+    'SELECT steamid FROM user_accounts WHERE id = ? AND user_id = ? LIMIT 1',
+    [ref.accountId, ref.userId]
+  );
+  return rows[0]?.steamid ?? null;
+}
+
+function sendReconnectError(reply: FastifyReply, error: unknown, fallback: string) {
+  if (error instanceof SessionBusyError) {
+    return reply.code(409).send({ code: 'SESSION_BUSY', message: error.message });
+  }
+  // Steam login errors carry a STEAM_* code (see steamMobileLogin.SteamLoginError).
+  const code = (error as { code?: unknown })?.code;
+  if (typeof code === 'string' && code.startsWith('STEAM_')) {
+    const message = error instanceof Error ? error.message : fallback;
+    return reply.code(code === 'STEAM_RATE_LIMITED' ? 429 : 400).send({ code, message });
+  }
+  const message = error instanceof Error && error.message ? error.message : fallback;
+  return reply.code(400).send({ message });
 }
 
 const accountRoutes: FastifyPluginAsync = async (app) => {
@@ -553,6 +582,7 @@ const accountRoutes: FastifyPluginAsync = async (app) => {
 
   app.post<{
     Params: { accountId: string };
+    // guardCode is accepted for older clients but ignored: the code is generated from shared_secret.
     Body: { password?: string; guardCode?: string };
   }>('/api/accounts/:accountId/reconnect', { preHandler: app.authenticate }, async (request, reply) => {
     try {
@@ -562,90 +592,56 @@ const accountRoutes: FastifyPluginAsync = async (app) => {
     }
 
     const accountId = Number(request.params.accountId);
-    const password = request.body.password;
-    const guardCode = request.body.guardCode?.trim();
-    const user = await getUserSecret(request.user.id);
-
+    const password = request.body?.password;
     if (!password) {
       return reply.code(400).send({ message: 'Steam password is required' });
     }
 
-    let account: AccountRow;
+    const user = await getUserSecret(request.user.id);
     try {
-      account = await getAccountByOwner(request.user.id, accountId);
+      await getAccountByOwner(request.user.id, accountId);
     } catch (error: any) {
       return reply.code(404).send({ message: error.message });
     }
 
+    const ref = { accountId, userId: user.id, passwordHash: user.password_hash };
     try {
-      const ma = parseMaFile(decryptForUser(account.encrypted_ma, user.password_hash, user.id));
-      const { steamid, session } = await refreshSteamLoginSession({
-        accountName: account.account_name,
-        password,
-        guardCode,
-        totpCodeProvider: () => generateSteamCode(ma.shared_secret)
-      });
-
-      ma.Session = {
-        ...(ma.Session ?? {}),
-        SteamID: session.steamid ?? steamid,
-        SteamLoginSecure: session.steamLoginSecure,
-        SessionID: session.sessionid,
-        OAuthToken: session.oauthToken,
-        RefreshToken: session.refreshToken
-      };
-
-      await execute(
-        `UPDATE user_accounts
-         SET steamid = ?, encrypted_ma = ?
-         WHERE id = ? AND user_id = ?`,
-        [
-          steamid,
-          encryptForUser(JSON.stringify(ma), user.password_hash, user.id),
-          accountId,
-          request.user.id
-        ]
-      );
-
-      await execute(
-        `INSERT INTO account_sessions (account_id, session_json)
-         VALUES (?, ?)
-         ON DUPLICATE KEY UPDATE session_json = VALUES(session_json)`,
-        [accountId, encodeAccountSession(session, user.password_hash, user.id)]
-      );
-      await clearSessionExpiredNotifications(request.user.id, accountId);
-
-      await execute(
-        "INSERT INTO logs (user_id, account_id, type, details) VALUES (?, ?, 'system', JSON_OBJECT('event', 'session_updated'))",
-        [request.user.id, accountId]
-      );
-
-      return {
-        success: true,
-        steamid
-      };
-    } catch (error: any) {
-      if (error instanceof SteamEnrollmentError) {
-        if (error.code === 'STEAM_GUARD_REQUIRED') {
-          return reply.code(428).send({
-            code: error.code,
-            guardType: error.guardType,
-            guardDomain: error.guardDomain ?? null,
-            message: error.message
-          });
-        }
-
-        if (error.code === 'STEAM_GUARD_INVALID') {
-          return reply.code(400).send({
-            code: error.code,
-            message: error.message
-          });
-        }
-      }
-
-      return reply.code(400).send({ message: error.message || 'Failed to refresh Steam session' });
+      const sessionHealth = await reconnectWithPassword(ref, password, { source: 'web' });
+      const steamid = await afterReconnect(ref);
+      return { success: true, steamid, sessionHealth };
+    } catch (error) {
+      return sendReconnectError(reply, error, 'Failed to refresh Steam session');
     }
   });
+
+  app.post<{ Params: { accountId: string } }>(
+    '/api/accounts/:accountId/session/upgrade',
+    { preHandler: app.authenticate },
+    async (request, reply) => {
+      try {
+        await guardWriteByIp(request.ip);
+      } catch (error: any) {
+        return reply.code(429).send({ message: error.message });
+      }
+
+      const accountId = Number(request.params.accountId);
+      const user = await getUserSecret(request.user.id);
+      try {
+        await getAccountByOwner(request.user.id, accountId);
+      } catch (error: any) {
+        return reply.code(404).send({ message: error.message });
+      }
+
+      const ref = { accountId, userId: user.id, passwordHash: user.password_hash };
+      try {
+        const sessionHealth = await reconnectWithoutPassword(ref, { source: 'web' });
+        await afterReconnect(ref);
+        return { sessionHealth };
+      } catch (error) {
+        return sendReconnectError(reply, error, 'Failed to upgrade Steam session');
+      }
+    }
+  );
 
   app.get<{ Params: { accountId: string } }>(
     '/api/accounts/:accountId/code',

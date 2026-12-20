@@ -33,7 +33,13 @@ jest.mock('../src/services/steamService', () => {
   };
 });
 
+jest.mock('../src/services/steamMobileLogin', () => ({
+  loginMobile: jest.fn(),
+  loginMobileWithoutPassword: jest.fn()
+}));
+
 import { buildApp } from '../src/app';
+import { loginMobile, loginMobileWithoutPassword } from '../src/services/steamMobileLogin';
 import { execute, queryRows } from '../src/db/pool';
 import { env } from '../src/config/env';
 import { encryptForUser } from '../src/utils/crypto';
@@ -591,6 +597,122 @@ describe('account and bot API routes', () => {
       expect.stringContaining('session_updated'),
       [USER_ID, 11]
     );
+
+    await app.close();
+  });
+  function reconnectQueryRows() {
+    (queryRows as jest.MockedFunction<typeof queryRows>).mockImplementation((async (sql: string) => {
+      if (sql.includes('FROM users WHERE id')) return [{ id: USER_ID, password_hash: PASSWORD_HASH }];
+      if (sql.includes('SELECT encrypted_ma FROM user_accounts')) return [{ encrypted_ma: encryptedMa() }];
+      if (sql.includes('SELECT steamid FROM user_accounts')) return [{ steamid: '76561198000000001' }];
+      if (sql.includes('FROM user_accounts a')) return [accountRow()];
+      return [];
+    }) as never);
+    (execute as jest.MockedFunction<typeof execute>).mockResolvedValue({ affectedRows: 1, insertId: 0 } as never);
+  }
+
+  const mobileSession = {
+    steamid: '76561198000000001',
+    steamLoginSecure: '76561198000000001||mobile-access',
+    sessionid: 'sid',
+    oauthToken: 'mobile-access',
+    refreshToken: 'mobile-refresh',
+    renewCheckedAt: 1
+  };
+
+  it('reconnect calls loginMobile with the Steam password and returns sessionHealth', async () => {
+    reconnectQueryRows();
+    (loginMobile as jest.Mock).mockResolvedValue(mobileSession);
+
+    const app = await buildApp();
+    const csrf = await csrfContext(app);
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/accounts/11/reconnect',
+      headers: {
+        cookie: `${sessionCookie({ id: USER_ID, email: 'user@example.com', role: 'user' })}; ${csrf.csrfCookie}`,
+        'csrf-token': csrf.csrfToken
+      },
+      payload: { password: 'steam-pw', guardCode: 'IGNORED' }
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(loginMobile).toHaveBeenCalledWith({ accountName: 'main', password: 'steam-pw', sharedSecret: SHARED_SECRET });
+    expect(response.json()).toMatchObject({
+      success: true,
+      steamid: '76561198000000001',
+      sessionHealth: { status: expect.any(String), canApproveQr: expect.any(Boolean) }
+    });
+    expect(execute).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO account_sessions'), [11, expect.any(String)]);
+
+    await app.close();
+  });
+
+  it('reconnect maps an invalid Steam password to a 400 with its code', async () => {
+    reconnectQueryRows();
+    (loginMobile as jest.Mock).mockRejectedValue(
+      Object.assign(new Error('Steam rejected the password'), { code: 'STEAM_INVALID_PASSWORD' })
+    );
+
+    const app = await buildApp();
+    const csrf = await csrfContext(app);
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/accounts/11/reconnect',
+      headers: {
+        cookie: `${sessionCookie({ id: USER_ID, email: 'user@example.com', role: 'user' })}; ${csrf.csrfCookie}`,
+        'csrf-token': csrf.csrfToken
+      },
+      payload: { password: 'wrong' }
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toMatchObject({ code: 'STEAM_INVALID_PASSWORD' });
+
+    await app.close();
+  });
+
+  it('session upgrade reconnects without a password and returns sessionHealth', async () => {
+    reconnectQueryRows();
+    (loginMobileWithoutPassword as jest.Mock).mockResolvedValue(mobileSession);
+
+    const app = await buildApp();
+    const csrf = await csrfContext(app);
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/accounts/11/session/upgrade',
+      headers: {
+        cookie: `${sessionCookie({ id: USER_ID, email: 'user@example.com', role: 'user' })}; ${csrf.csrfCookie}`,
+        'csrf-token': csrf.csrfToken
+      }
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(loginMobileWithoutPassword).toHaveBeenCalledTimes(1);
+    expect(response.json()).toMatchObject({ sessionHealth: { status: expect.any(String) } });
+
+    await app.close();
+  });
+
+  it('session upgrade returns 404 for an account the user does not own', async () => {
+    (queryRows as jest.MockedFunction<typeof queryRows>).mockImplementation((async (sql: string) => {
+      if (sql.includes('FROM users WHERE id')) return [{ id: USER_ID, password_hash: PASSWORD_HASH }];
+      return [];
+    }) as never);
+
+    const app = await buildApp();
+    const csrf = await csrfContext(app);
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/accounts/99/session/upgrade',
+      headers: {
+        cookie: `${sessionCookie({ id: USER_ID, email: 'user@example.com', role: 'user' })}; ${csrf.csrfCookie}`,
+        'csrf-token': csrf.csrfToken
+      }
+    });
+
+    expect(response.statusCode).toBe(404);
+    expect(loginMobileWithoutPassword).not.toHaveBeenCalled();
 
     await app.close();
   });

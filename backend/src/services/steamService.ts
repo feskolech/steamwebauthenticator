@@ -81,7 +81,7 @@ function accessTokenFromCookieToken(value: string | undefined): string | undefin
   return token.split('.').length >= 2 ? token : undefined;
 }
 
-function parseCookieValue(cookies: string[], name: string): string | undefined {
+export function parseCookieValue(cookies: string[], name: string): string | undefined {
   const normalizedName = `${name}=`;
   for (const cookie of cookies) {
     const firstPart = cookie.split(';')[0]?.trim();

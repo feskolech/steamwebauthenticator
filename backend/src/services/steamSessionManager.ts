@@ -1,8 +1,8 @@
 import { EventEmitter } from 'events';
 import { env } from '../config/env';
-import { queryRows } from '../db/pool';
+import { execute, queryRows } from '../db/pool';
 import { withAccountLock } from '../utils/accountLock';
-import { decryptForUser } from '../utils/crypto';
+import { decryptForUser, encryptForUser } from '../utils/crypto';
 import { parseMaFile, type MaFile, type SteamSessionState } from '../utils/mafile';
 import {
   classifySteamError,
@@ -15,7 +15,8 @@ import {
   type HealthStatus,
   type SessionHealth
 } from './sessionHealth';
-import { loadSession, saveSessionIfVersion, type AccountRef } from './sessionStore';
+import { forceSaveSession, loadSession, saveSessionIfVersion, type AccountRef } from './sessionStore';
+import { loginMobile, loginMobileWithoutPassword } from './steamMobileLogin';
 import {
   canApproveQr,
   isSteamSessionExpiredError,
@@ -165,4 +166,98 @@ export async function withAccountSession<T>(
 export async function getSessionHealth(ref: AccountRef): Promise<SessionHealth> {
   const [ma, stored, row] = await Promise.all([loadMa(ref), loadSession(ref), loadHealth(ref.accountId)]);
   return toApiHealth(row, canApproveQr(ma, stored.session), refreshExpiresAt(ma, stored.session));
+}
+
+/** A reconnect holds the lock across a full Steam login (up to ~60 s with the guard-code retry). */
+const RECONNECT_LOCK_OPTS = { ttlMs: 120_000, waitMs: 15_000 };
+
+/** Keeps the maFile's embedded session (used by export) in step with the stored session. */
+async function syncMaSession(ref: AccountRef, ma: MaFile, session: SteamSessionState): Promise<void> {
+  const next: MaFile = {
+    ...ma,
+    Session: {
+      ...(ma.Session ?? {}),
+      SteamID: session.steamid ?? ma.Session?.SteamID,
+      SteamLoginSecure: session.steamLoginSecure,
+      SessionID: session.sessionid,
+      OAuthToken: session.oauthToken,
+      RefreshToken: session.refreshToken
+    }
+  };
+  await execute(
+    'UPDATE user_accounts SET steamid = COALESCE(?, steamid), encrypted_ma = ? WHERE id = ? AND user_id = ?',
+    [
+      session.steamid ?? null,
+      encryptForUser(JSON.stringify(next), ref.passwordHash, ref.userId),
+      ref.accountId,
+      ref.userId
+    ]
+  );
+}
+
+/** Must be called while holding the account lock. */
+async function storeReconnectedSession(
+  ref: AccountRef,
+  ma: MaFile,
+  session: SteamSessionState,
+  source: SessionSource
+): Promise<SessionHealth> {
+  await forceSaveSession(ref, session);
+  await syncMaSession(ref, ma, session);
+  await recordHealth(ref, successEvent(ma, session), source);
+  return toApiHealth(await loadHealth(ref.accountId), canApproveQr(ma, session), refreshExpiresAt(ma, session));
+}
+
+/** Fresh MobileApp login with the Steam password; replaces whatever session was stored. */
+export async function reconnectWithPassword(
+  ref: AccountRef,
+  password: string,
+  opts: { source: SessionSource } = { source: 'web' }
+): Promise<SessionHealth> {
+  return withAccountLock(
+    ref.accountId,
+    async () => {
+      const ma = await loadMa(ref);
+      const session = await loginMobile({
+        accountName: ma.account_name,
+        password,
+        sharedSecret: ma.shared_secret
+      });
+      return storeReconnectedSession(ref, ma, session, opts.source);
+    },
+    RECONNECT_LOCK_OPTS
+  );
+}
+
+/**
+ * Upgrades a live (non-mobile or mobile) session to a fresh MobileApp session without the password,
+ * by approving our own QR login. Needs a currently valid access token: revoked accounts need the password.
+ */
+export async function reconnectWithoutPassword(
+  ref: AccountRef,
+  opts: { source: SessionSource } = { source: 'web' }
+): Promise<SessionHealth> {
+  return withAccountLock(
+    ref.accountId,
+    async () => {
+      const ma = await loadMa(ref);
+      const stored = await loadSession(ref);
+      let session = stored.session;
+      if (sessionNeedsRefresh(ma, session)) {
+        let refreshed: SteamSessionState;
+        try {
+          refreshed = await refreshSteamSession(ma, session);
+        } catch (error) {
+          await recordHealth(ref, { type: 'failure', kind: classifySteamError(error) }, opts.source);
+          throw error;
+        }
+        // Persist right away: a renewed refresh token must not be lost if the upgrade below fails.
+        await saveSessionIfVersion(ref, refreshed, stored.version);
+        session = refreshed;
+      }
+      const next = await loginMobileWithoutPassword({ ma, session });
+      return storeReconnectedSession(ref, ma, next, opts.source);
+    },
+    RECONNECT_LOCK_OPTS
+  );
 }
