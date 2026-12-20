@@ -187,10 +187,18 @@ export function toApiHealth(
   canApproveQr: boolean,
   refreshExpiresAt: Date | null
 ): SessionHealth {
-  const out: SessionHealth = { status: row?.status ?? 'ok', canApproveQr };
-  if (row?.reason) out.reason = row.reason;
+  if (!row) {
+    // Never polled yet: report what a success would record for this token.
+    const out: SessionHealth = canApproveQr
+      ? { status: 'ok', canApproveQr }
+      : { status: 'attention', canApproveQr, reason: 'client_token' };
+    if (refreshExpiresAt) out.refreshTokenExpiresAt = refreshExpiresAt.toISOString();
+    return out;
+  }
+  const out: SessionHealth = { status: row.status, canApproveQr };
+  if (row.reason) out.reason = row.reason;
   if (refreshExpiresAt) out.refreshTokenExpiresAt = refreshExpiresAt.toISOString();
-  if (row?.lastOkAt) out.lastRefreshAt = row.lastOkAt.toISOString();
-  if (row?.lastErrorAt) out.lastErrorAt = row.lastErrorAt.toISOString();
+  if (row.lastOkAt) out.lastRefreshAt = row.lastOkAt.toISOString();
+  if (row.lastErrorAt) out.lastErrorAt = row.lastErrorAt.toISOString();
   return out;
 }

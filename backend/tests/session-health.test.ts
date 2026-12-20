@@ -2,6 +2,7 @@ import {
   classifySteamError,
   nextHealth,
   nextPollDelaySec,
+  toApiHealth,
   type HealthRow
 } from '../src/services/sessionHealth';
 
@@ -80,5 +81,20 @@ describe('classifySteamError', () => {
     expect(classifySteamError(new Error('Steam session expired. Open account details and reconnect'))).toBe('no_refresh_token');
     expect(classifySteamError(new Error('Request failed with status code 503'))).toBe('transient');
     expect(classifySteamError(new Error('Malformed login response'))).toBe('transient');
+  });
+});
+
+describe('toApiHealth', () => {
+  it('no health row and no QR-capable token reports attention/client_token', () => {
+    expect(toApiHealth(null, false, null)).toEqual({ status: 'attention', reason: 'client_token', canApproveQr: false });
+  });
+
+  it('no health row with a QR-capable token reports ok', () => {
+    expect(toApiHealth(null, true, null)).toEqual({ status: 'ok', canApproveQr: true });
+  });
+
+  it('an existing row wins over the canApproveQr fallback', () => {
+    const row: HealthRow = { ...okRow, status: 'broken', reason: 'revoked' };
+    expect(toApiHealth(row, false, null)).toMatchObject({ status: 'broken', reason: 'revoked' });
   });
 });
