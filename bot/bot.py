@@ -1,11 +1,14 @@
 import asyncio
+import html
 import logging
 import os
+import time
 from typing import Any
 
 import aiohttp
 from aiogram import Bot, Dispatcher
 from aiogram import F
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
@@ -19,6 +22,7 @@ except ImportError:  # Allows bot command tests to run without optional image wh
 logging.basicConfig(level=logging.INFO)
 
 BOT_TOKEN = os.getenv('TELEGRAM_BOT_TOKEN', '')
+BOT_API_SECRET = os.getenv('BOT_API_SECRET', '')
 BACKEND_URL = os.getenv('BACKEND_INTERNAL_URL', 'http://backend:3001')
 
 BOT_ENABLED = bool(BOT_TOKEN) and not BOT_TOKEN.startswith('change_me')
@@ -68,6 +72,8 @@ TEXT = {
         'qr_approved': 'QR login approved for {account}. {target}',
         'qr_failed': 'QR login failed: {error}',
         'unknown_command': 'Unknown command. Use /accounts, /codes, /confirm, /qr or /add=<code>.',
+        'not_linked': 'Telegram is not linked. Open Settings on the site and use /add=&lt;code&gt;.',
+        'backend_unavailable': 'SteamGuard server is unavailable, try again later.',
     },
     'ru': {
         'login_approved': 'Вход подтверждён. Вернитесь в SteamGuard Web и дождитесь автологина.',
@@ -110,6 +116,8 @@ TEXT = {
         'qr_approved': 'QR-вход подтверждён для {account}. {target}',
         'qr_failed': 'Ошибка QR-входа: {error}',
         'unknown_command': 'Неизвестная команда. Используйте /accounts, /codes, /confirm, /qr или /add=<code>.',
+        'not_linked': 'Telegram не привязан. Откройте Настройки на сайте и используйте /add=&lt;код&gt;.',
+        'backend_unavailable': 'Сервер SteamGuard недоступен, попробуйте позже.',
     },
 }
 
@@ -123,28 +131,99 @@ def tr(lang: str | None, key: str, **kwargs: Any) -> str:
     return template.format(**kwargs) if kwargs else template
 
 
+class BackendError(RuntimeError):
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+_session: aiohttp.ClientSession | None = None
+_lang_cache: dict[str, tuple[str, float]] = {}
+LANG_TTL_SECONDS = 600
+
+
+def esc(value: Any) -> str:
+    return html.escape(str(value))
+
+
+def short(text: str, limit: int = 200) -> str:
+    return text if len(text) <= limit else text[: limit - 3] + '...'
+
+
+def error_text(lang: str | None, key: str, err: Exception) -> str:
+    status = getattr(err, 'status', None)
+    if isinstance(err, BackendError) and status == 404 and 'No linked user' in str(err):
+        return tr(lang, 'not_linked')
+    if isinstance(err, aiohttp.ClientError) or isinstance(err, asyncio.TimeoutError):
+        return tr(lang, 'backend_unavailable')
+    if isinstance(err, BackendError) and (status is None or status >= 500):
+        return tr(lang, 'backend_unavailable')
+    return tr(lang, key, error=esc(short(str(err))))
+
+
+async def reply_error(message: Message, lang: str | None, key: str, err: Exception) -> None:
+    await message.answer(error_text(lang, key, err), parse_mode='HTML')
+
+
+async def clear_markup(callback: CallbackQuery) -> None:
+    if callback.message is None:
+        return
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+
+
+async def callback_failure(callback: CallbackQuery, lang: str | None, key: str, err: Exception) -> None:
+    if callback.message is not None:
+        await callback.message.answer(error_text(lang, key, err), parse_mode='HTML')
+
+
 async def get_user_language(telegram_user_id: int | str) -> str:
+    key = str(telegram_user_id)
+    cached = _lang_cache.get(key)
+    if cached and cached[1] > time.monotonic():
+        return cached[0]
     try:
         data = await call_backend('GET', f'/api/telegram/bot/profile/{telegram_user_id}')
-        return normalize_lang(data.get('language'))
+        lang = normalize_lang(data.get('language'))
     except Exception:  # noqa: BLE001
         return 'en'
+    _lang_cache[key] = (lang, time.monotonic() + LANG_TTL_SECONDS)
+    return lang
+
+
+def get_session() -> aiohttp.ClientSession:
+    global _session
+    if _session is None or _session.closed:
+        _session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20))
+    return _session
+
+
+async def close_session() -> None:
+    global _session
+    if _session is not None and not _session.closed:
+        await _session.close()
+    _session = None
 
 
 async def call_backend(method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
     url = f"{BACKEND_URL.rstrip('/')}{path}"
     headers = {
-        'x-telegram-bot-token': BOT_TOKEN,
+        'x-telegram-bot-token': BOT_TOKEN,  # legacy header, removed in Task 10
+        'x-bot-api-secret': BOT_API_SECRET,
         'x-forwarded-proto': 'https',
     }
 
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
-        async with session.request(method, url, json=payload, headers=headers) as response:
+    async with get_session().request(method, url, json=payload, headers=headers) as response:
+        try:
             data = await response.json(content_type=None)
-            if response.status >= 400:
-                message = data.get('message') if isinstance(data, dict) else str(data)
-                raise RuntimeError(message)
-            return data
+        except (ValueError, aiohttp.ContentTypeError):
+            raise BackendError(f'HTTP {response.status}', response.status) from None
+        if response.status >= 400:
+            message = data.get('message') if isinstance(data, dict) else str(data)
+            raise BackendError(message or f'HTTP {response.status}', response.status)
+        return data
 
 
 def decode_qr_image(raw_image: bytes) -> str | None:
@@ -184,7 +263,7 @@ async def start_qr_login(message: Message, qr_url: str, lang: str) -> None:
         )
         await message.answer(tr(result.get('language'), 'qr_choose_account'), reply_markup=keyboard)
     except Exception as err:  # noqa: BLE001
-        await message.answer(tr(lang, 'qr_failed', error=err))
+        await reply_error(message, lang, 'qr_failed', err)
 
 
 @dp.message(CommandStart(deep_link=True))
@@ -207,7 +286,7 @@ async def start_with_param(message: Message) -> None:
             )
             await message.answer(tr(response.get('language'), 'login_approved'))
         except Exception as err:  # noqa: BLE001
-            await message.answer(tr('en', 'login_failed', error=err))
+            await reply_error(message, 'en', 'login_failed', err)
         return
 
     await message.answer(tr(await get_user_language(message.from_user.id), 'bot_ready'))
@@ -225,7 +304,7 @@ async def status(message: Message) -> None:
         await call_backend('GET', f'/api/telegram/bot/accounts/{message.from_user.id}')
         await message.answer(tr(lang, 'backend_ok'))
     except Exception as err:  # noqa: BLE001
-        await message.answer(tr(lang, 'backend_error', error=err))
+        await reply_error(message, lang, 'backend_error', err)
 
 
 @dp.message(Command('accounts'))
@@ -240,11 +319,11 @@ async def accounts(message: Message) -> None:
 
         lines = [tr(lang, 'your_accounts')]
         for item in items:
-            lines.append(f"- [{item['id']}] {item['alias']} ({item.get('steamid') or 'no steamid'})")
+            lines.append(f"- [{esc(item['id'])}] {esc(item['alias'])} ({esc(item.get('steamid') or 'no steamid')})")
 
-        await message.answer('\n'.join(lines))
+        await message.answer('\n'.join(lines), parse_mode='HTML')
     except Exception as err:  # noqa: BLE001
-        await message.answer(tr(lang, 'backend_error', error=err))
+        await reply_error(message, lang, 'backend_error', err)
 
 
 @dp.message(Command('codes'))
@@ -252,18 +331,18 @@ async def codes(message: Message) -> None:
     lang = await get_user_language(message.from_user.id)
     try:
         data = await call_backend('GET', f'/api/telegram/bot/codes/{message.from_user.id}')
-        items = data.get('items', [])
+        items = data if isinstance(data, list) else data.get('items', [])
         if not items:
             await message.answer(tr(lang, 'no_codes'))
             return
 
         lines = [tr(lang, 'current_codes')]
         for item in items:
-            lines.append(f"- {item['alias']}: `{item['code']}`")
+            lines.append(f"• {esc(item['alias'])}: <code>{esc(item['code'])}</code>")
 
-        await message.answer('\n'.join(lines), parse_mode='Markdown')
+        await message.answer('\n'.join(lines), parse_mode='HTML')
     except Exception as err:  # noqa: BLE001
-        await message.answer(tr(lang, 'backend_error', error=err))
+        await reply_error(message, lang, 'backend_error', err)
 
 
 @dp.message(Command('confirm'))
@@ -315,7 +394,7 @@ async def confirm(message: Message) -> None:
 
         await message.answer(tr(lang, 'confirm_sent'))
     except Exception as err:  # noqa: BLE001
-        await message.answer(tr(lang, 'confirm_failed', error=err))
+        await reply_error(message, lang, 'confirm_failed', err)
 
 
 @dp.message(Command('qr'))
@@ -339,7 +418,7 @@ async def qr_photo(message: Message) -> None:
         photo = message.photo[-1]
         file = await bot.get_file(photo.file_id)
         content = await bot.download_file(file.file_path)
-        qr_url = decode_qr_image(content.read())
+        qr_url = await asyncio.to_thread(decode_qr_image, content.read())
     except Exception:  # noqa: BLE001
         qr_url = None
 
@@ -352,12 +431,14 @@ async def qr_photo(message: Message) -> None:
 
 @dp.callback_query(F.data.startswith('sgq:'))
 async def qr_login_decision(callback: CallbackQuery) -> None:
-    lang = await get_user_language(callback.from_user.id)
     parts = (callback.data or '').split(':')
     if len(parts) != 3 or not parts[1].isdigit() or not parts[2].isdigit():
-        await callback.answer(tr(lang, 'invalid_payload'), show_alert=True)
+        lang = await get_user_language(callback.from_user.id)
+        await callback.answer(short(tr(lang, 'invalid_payload')), show_alert=True)
         return
 
+    await callback.answer()
+    lang = await get_user_language(callback.from_user.id)
     try:
         result = await call_backend(
             'POST',
@@ -368,36 +449,36 @@ async def qr_login_decision(callback: CallbackQuery) -> None:
                 'accountId': int(parts[2]),
             },
         )
-        await callback.answer(tr(lang, 'done'))
-        if callback.message is not None:
-            await callback.message.edit_reply_markup(reply_markup=None)
-            target = ' | '.join(str(item) for item in [result.get('device'), result.get('ip'), result.get('location')] if item)
-            await callback.message.answer(
-                tr(result.get('language'), 'qr_approved', account=result.get('accountAlias', 'Steam'), target=target or 'OK')
-            )
     except Exception as err:  # noqa: BLE001
-        await callback.answer(tr(lang, 'qr_failed', error=err), show_alert=True)
+        await callback_failure(callback, lang, 'qr_failed', err)
+        return
+
+    await clear_markup(callback)
+    if callback.message is not None:
+        target = ' | '.join(str(item) for item in [result.get('device'), result.get('ip'), result.get('location')] if item)
+        await callback.message.answer(
+            tr(
+                result.get('language'),
+                'qr_approved',
+                account=esc(result.get('accountAlias', 'Steam')),
+                target=esc(target or 'OK'),
+            ),
+            parse_mode='HTML',
+        )
 
 
 @dp.callback_query(F.data.startswith('sgl:'))
 async def inline_login_decision(callback: CallbackQuery) -> None:
-    lang = await get_user_language(callback.from_user.id)
     data = callback.data or ''
-    if not data.startswith('sgl:'):
-        await callback.answer()
-        return
-
     parts = data.split(':', 2)
-    if len(parts) != 3:
-        await callback.answer(tr(lang, 'invalid_payload'), show_alert=True)
+    if len(parts) != 3 or parts[1] not in ('a', 'r') or not parts[2].isdigit():
+        lang = await get_user_language(callback.from_user.id)
+        await callback.answer(short(tr(lang, 'invalid_payload')), show_alert=True)
         return
 
-    action, cache_id_raw = parts[1], parts[2]
-    if action not in ('a', 'r') or not cache_id_raw.isdigit():
-        await callback.answer(tr(lang, 'invalid_payload'), show_alert=True)
-        return
-
-    accept = action == 'a'
+    await callback.answer()
+    lang = await get_user_language(callback.from_user.id)
+    accept = parts[1] == 'a'
 
     try:
         result = await call_backend(
@@ -405,36 +486,28 @@ async def inline_login_decision(callback: CallbackQuery) -> None:
             '/api/telegram/bot/respond',
             {
                 'telegramUserId': str(callback.from_user.id),
-                'cacheId': int(cache_id_raw),
+                'cacheId': int(parts[2]),
                 'accept': accept,
             },
         )
-
-        await callback.answer(tr(lang, 'done'))
-
-        if callback.message is not None:
-            try:
-                await callback.message.edit_reply_markup(reply_markup=None)
-            except Exception:  # noqa: BLE001
-                pass
-
-            result_lang = normalize_lang(result.get('language'))
-            decision = tr(result_lang, 'approved' if accept else 'rejected')
-            kind = str(result.get('kind', 'confirmation'))
-            account_id = result.get('accountId')
-            conf_id = result.get('confirmationId')
-            await callback.message.answer(
-                tr(
-                    result_lang,
-                    'inline_result',
-                    kind=kind,
-                    decision=decision,
-                    account_id=account_id,
-                    confirmation_id=conf_id,
-                )
-            )
     except Exception as err:  # noqa: BLE001
-        await callback.answer(tr(lang, 'action_failed', error=err), show_alert=True)
+        await callback_failure(callback, lang, 'action_failed', err)
+        return
+
+    await clear_markup(callback)
+    if callback.message is not None:
+        result_lang = normalize_lang(result.get('language'))
+        await callback.message.answer(
+            tr(
+                result_lang,
+                'inline_result',
+                kind=esc(result.get('kind', 'confirmation')),
+                decision=tr(result_lang, 'approved' if accept else 'rejected'),
+                account_id=esc(result.get('accountId')),
+                confirmation_id=esc(result.get('confirmationId')),
+            ),
+            parse_mode='HTML',
+        )
 
 
 @dp.message()
@@ -456,7 +529,7 @@ async def fallback(message: Message) -> None:
             )
             await message.answer(tr(response.get('language'), 'linked'))
         except Exception as err:  # noqa: BLE001
-            await message.answer(tr(lang, 'link_failed', error=err))
+            await reply_error(message, lang, 'link_failed', err)
         return
 
     if text.startswith('/add '):
@@ -473,7 +546,7 @@ async def fallback(message: Message) -> None:
             )
             await message.answer(tr(response.get('language'), 'linked'))
         except Exception as err:  # noqa: BLE001
-            await message.answer(tr(lang, 'link_failed', error=err))
+            await reply_error(message, lang, 'link_failed', err)
         return
 
     await message.answer(tr(lang, 'unknown_command'))
@@ -485,7 +558,10 @@ async def main() -> None:
         while True:
             await asyncio.sleep(3600)
 
-    await dp.start_polling(bot)
+    try:
+        await dp.start_polling(bot)
+    finally:
+        await close_session()
 
 
 if __name__ == '__main__':

@@ -2,6 +2,9 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import aiohttp
+from aiogram.exceptions import TelegramBadRequest
+
 import bot as bot_module
 
 
@@ -85,16 +88,103 @@ class BotHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Your Steam accounts:', message.answers[0]['text'])
         self.assertIn('[7] main (76561198000000001)', message.answers[0]['text'])
 
-    async def test_codes_lists_current_codes_with_markdown(self):
+    async def test_codes_escapes_alias_html(self):
+        message = FakeMessage('/codes')
+        with patch.object(bot_module, 'get_user_language', AsyncMock(return_value='en')), patch.object(
+            bot_module, 'call_backend', AsyncMock(return_value=[{'alias': 'test_account<&>', 'code': 'AB12C'}])
+        ):
+            await bot_module.codes(message)
+
+        self.assertIn('test_account&lt;&amp;&gt;', message.answers[0]['text'])
+        self.assertIn('<code>AB12C</code>', message.answers[0]['text'])
+        self.assertEqual(message.answers[0]['parse_mode'], 'HTML')
+
+    async def test_codes_accepts_items_dict(self):
         message = FakeMessage('/codes')
         with patch.object(bot_module, 'get_user_language', AsyncMock(return_value='en')), patch.object(
             bot_module, 'call_backend', AsyncMock(return_value={'items': [{'alias': 'main', 'code': 'ABCDE'}]})
         ):
             await bot_module.codes(message)
 
-        self.assertIn('Current Steam codes:', message.answers[0]['text'])
-        self.assertIn('`ABCDE`', message.answers[0]['text'])
-        self.assertEqual(message.answers[0]['parse_mode'], 'Markdown')
+        self.assertIn('<code>ABCDE</code>', message.answers[0]['text'])
+
+    async def test_unlinked_user_gets_link_hint(self):
+        message = FakeMessage('/accounts')
+        err = bot_module.BackendError('No linked user for telegram id', 404)
+        with patch.object(bot_module, 'get_user_language', AsyncMock(return_value='ru')), patch.object(
+            bot_module, 'call_backend', AsyncMock(side_effect=err)
+        ):
+            await bot_module.accounts(message)
+
+        self.assertEqual(message.answers[0]['text'], bot_module.tr('ru', 'not_linked'))
+
+    async def test_backend_down_gets_unavailable(self):
+        for err in (bot_module.BackendError('HTTP 502', 502), aiohttp.ClientError()):
+            message = FakeMessage('/accounts')
+            with patch.object(bot_module, 'get_user_language', AsyncMock(return_value='en')), patch.object(
+                bot_module, 'call_backend', AsyncMock(side_effect=err)
+            ):
+                await bot_module.accounts(message)
+
+            self.assertEqual(message.answers[0]['text'], bot_module.tr('en', 'backend_unavailable'))
+
+    async def test_callback_answered_before_backend_call(self):
+        callback = FakeCallback('sgl:a:44')
+        order = []
+
+        async def fake_answer(text=None, **kwargs):
+            order.append('answer')
+
+        async def fake_call(method, path, payload=None):
+            order.append('backend')
+            return {'language': 'en'}
+
+        callback.answer = fake_answer
+        with patch.object(bot_module, 'get_user_language', AsyncMock(return_value='en')), patch.object(
+            bot_module, 'call_backend', AsyncMock(side_effect=fake_call)
+        ):
+            await bot_module.inline_login_decision(callback)
+
+        self.assertEqual(order, ['answer', 'backend'])
+
+    async def test_qr_approved_even_if_edit_markup_fails(self):
+        callback = FakeCallback('sgq:81:7')
+
+        async def boom(reply_markup=None):
+            raise TelegramBadRequest(method=None, message='message is not modified')
+
+        callback.message.edit_reply_markup = boom
+        with patch.object(bot_module, 'get_user_language', AsyncMock(return_value='en')), patch.object(
+            bot_module,
+            'call_backend',
+            AsyncMock(return_value={'success': True, 'accountAlias': 'main', 'language': 'en'}),
+        ):
+            await bot_module.qr_login_decision(callback)
+
+        self.assertIn('QR login approved for main', callback.message.answers[0]['text'])
+        self.assertFalse(any(a.get('show_alert') for a in callback.answers))
+
+    async def test_alert_truncated_to_200(self):
+        self.assertLessEqual(len(bot_module.short('x' * 500)), 200)
+        self.assertTrue(bot_module.short('x' * 500).endswith('...'))
+        self.assertEqual(bot_module.short('abc'), 'abc')
+
+        callback = FakeCallback('bad')
+        with patch.object(bot_module, 'get_user_language', AsyncMock(return_value='en')):
+            await bot_module.inline_login_decision(callback)
+        self.assertTrue(callback.answers[0]['show_alert'])
+        self.assertLessEqual(len(callback.answers[0]['text']), 200)
+
+    async def test_long_backend_error_is_truncated_in_failure_message(self):
+        callback = FakeCallback('sgl:a:44')
+        with patch.object(bot_module, 'get_user_language', AsyncMock(return_value='en')), patch.object(
+            bot_module, 'call_backend', AsyncMock(side_effect=bot_module.BackendError('x' * 500, 400))
+        ):
+            await bot_module.inline_login_decision(callback)
+
+        text = callback.message.answers[0]['text']
+        self.assertLess(len(text), 260)
+        self.assertEqual(callback.message.answers[0]['parse_mode'], 'HTML')
 
     async def test_confirm_resolves_pending_trade_and_calls_backend(self):
         message = FakeMessage('/confirm 9001')
@@ -154,7 +244,7 @@ class BotHandlerTests(unittest.IsolatedAsyncioTestCase):
             '/api/telegram/bot/respond',
             {'telegramUserId': '12345', 'cacheId': 44, 'accept': False},
         )
-        self.assertEqual(callback.answers[0]['text'], 'Done')
+        self.assertEqual(len(callback.answers), 1)
         self.assertTrue(callback.message.markup_removed)
         self.assertIn('login rejected', callback.message.answers[0]['text'])
 
