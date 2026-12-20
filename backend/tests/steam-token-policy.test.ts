@@ -1,5 +1,5 @@
 const created: Array<{ platform: number; inst: any }> = [];
-let renewResult = true;
+let renewMode: 'true' | 'false' | 'throw' = 'true';
 
 jest.mock('steam-session', () => {
   class LoginSession {
@@ -7,10 +7,13 @@ jest.mock('steam-session', () => {
     accessToken?: string;
     steamID = { getSteamID64: () => '76561198000000000' };
     renewRefreshToken = jest.fn(async () => {
-      if (renewResult) {
+      if (renewMode === 'throw') {
+        throw new Error('renew boom');
+      }
+      if (renewMode === 'true') {
         this.refreshToken = 'NEW.REFRESH.TOKEN';
       }
-      return renewResult;
+      return renewMode === 'true';
     });
     refreshAccessToken = jest.fn(async () => {
       this.accessToken = 'MOBILE.ACCESS.TOKEN';
@@ -48,7 +51,8 @@ const ma = { shared_secret: 's', identity_secret: 'i', steamid: '765611980000000
 
 beforeEach(() => {
   created.length = 0;
-  renewResult = true;
+  renewMode = 'true';
+  jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 });
 
 describe('platformForToken', () => {
@@ -87,6 +91,29 @@ describe('refreshSteamSession', () => {
     expect(created[0].inst.renewRefreshToken).not.toHaveBeenCalled();
   });
 
+  it('records renewFailedAt when renewal throws but still refreshes', async () => {
+    renewMode = 'throw';
+    const refreshToken = jwt({ aud: CLIENT_AUD, exp: NOW + 10 * DAY });
+    const result = await refreshSteamSession(ma, { refreshToken }, { now: NOW });
+    expect(result.renewFailedAt).toBe(NOW);
+    expect(result.renewCheckedAt).toBe(NOW);
+    expect(result.steamLoginSecure).toBeTruthy();
+    expect(result.refreshToken).toBe(refreshToken);
+  });
+
+  it('clears renewFailedAt when renewal succeeds', async () => {
+    const refreshToken = jwt({ aud: CLIENT_AUD, exp: NOW + 10 * DAY });
+    const result = await refreshSteamSession(ma, { refreshToken, renewFailedAt: NOW - 5 * DAY }, { now: NOW });
+    expect(result.renewFailedAt).toBeUndefined();
+  });
+
+  it('leaves renewFailedAt unchanged when renew returns false', async () => {
+    renewMode = 'false';
+    const refreshToken = jwt({ aud: CLIENT_AUD, exp: NOW + 10 * DAY });
+    const result = await refreshSteamSession(ma, { refreshToken, renewFailedAt: NOW - 5 * DAY }, { now: NOW });
+    expect(result.renewFailedAt).toBe(NOW - 5 * DAY);
+  });
+
   it('mobile refresh yields mobile oauthToken', async () => {
     const refreshToken = jwt({ aud: MOBILE_AUD, exp: NOW + 200 * DAY });
     const result = await refreshSteamSession(ma, { refreshToken }, { now: NOW });
@@ -117,5 +144,12 @@ describe('canApproveQr', () => {
   it('false for a client token, true for a valid mobile token', () => {
     expect(canApproveQr(ma, { refreshToken: jwt({ aud: CLIENT_AUD, exp: NOW + DAY }) }, NOW)).toBe(false);
     expect(canApproveQr(ma, { refreshToken: jwt({ aud: MOBILE_AUD, exp: NOW + DAY }) }, NOW)).toBe(true);
+  });
+
+  it('false for an expired mobile token or one without exp', () => {
+    expect(canApproveQr(ma, { refreshToken: jwt({ aud: MOBILE_AUD, exp: NOW - 1 }) }, NOW)).toBe(false);
+    const enc = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const noExp = `${enc({ alg: 'none' })}.${enc({ aud: MOBILE_AUD })}.sig`;
+    expect(canApproveQr(ma, { refreshToken: noExp }, NOW)).toBe(false);
   });
 });

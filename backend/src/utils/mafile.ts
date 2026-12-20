@@ -38,6 +38,7 @@ export type SteamSessionState = {
   oauthToken?: string;
   refreshToken?: string;
   renewCheckedAt?: number;
+  renewFailedAt?: number;
 };
 
 function extractSteamIdFromCookieToken(value: string | undefined): string | undefined {

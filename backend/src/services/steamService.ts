@@ -16,8 +16,7 @@ const EAuthTokenPlatformType = require('steam-session/dist/enums-steam/EAuthToke
 
 const AUTH_SESSION_ID_PREFIX = 'auth:';
 const AUTH_SESSION_NONCE_PREFIX = 'authsession:';
-const SESSION_REFRESH_SKEW_SEC = 60;
-const ACCESS_TOKEN_REFRESH_SKEW_SEC = 300;
+const SESSION_REFRESH_SKEW_SEC = 300;
 const RENEW_WINDOW_SEC = 30 * 86400;
 const RENEW_CHECK_INTERVAL_SEC = 86400;
 
@@ -163,7 +162,7 @@ export function sessionNeedsRefresh(
   }
   const expiresSoon = (token: string | undefined) => {
     const exp = tokenExp(token);
-    return Boolean(exp) && (exp as number) <= now + ACCESS_TOKEN_REFRESH_SKEW_SEC;
+    return Boolean(exp) && (exp as number) <= now + SESSION_REFRESH_SKEW_SEC;
   };
   return expiresSoon(resolveAccessToken(ma, session)) || expiresSoon(session.steamLoginSecure);
 }
@@ -178,7 +177,7 @@ export function canApproveQr(
     return false;
   }
   const exp = tokenExp(refreshToken);
-  return !exp || exp > now;
+  return exp !== null && exp > now;
 }
 
 function tokenIsExpiredSoon(token: string | undefined, skewSec = SESSION_REFRESH_SKEW_SEC): boolean {
@@ -545,12 +544,20 @@ export async function refreshSteamSession(
   loginSession.refreshToken = refreshToken;
 
   let renewCheckedAt = session?.renewCheckedAt;
+  let renewFailedAt = session?.renewFailedAt;
   if (renewDue(refreshToken, session, now)) {
     renewCheckedAt = now;
     try {
-      await loginSession.renewRefreshToken();
-    } catch {
-      // Renewal is best-effort; the current refresh token is still valid.
+      const renewed = await loginSession.renewRefreshToken();
+      if (renewed) {
+        renewFailedAt = undefined;
+      }
+    } catch (error) {
+      // Current refresh token is still valid; keep refreshing but record the failure.
+      renewFailedAt = now;
+      console.warn(
+        `Steam refresh token renewal failed: ${error instanceof Error ? error.message : String(error)}`
+      );
     }
   }
 
@@ -578,7 +585,8 @@ export async function refreshSteamSession(
       accessTokenFromCookieToken(steamLoginSecure) ??
       session?.oauthToken,
     refreshToken: loginSession.refreshToken ?? refreshToken,
-    ...(renewCheckedAt !== undefined ? { renewCheckedAt } : {})
+    ...(renewCheckedAt !== undefined ? { renewCheckedAt } : {}),
+    ...(renewFailedAt !== undefined ? { renewFailedAt } : {})
   };
 }
 
