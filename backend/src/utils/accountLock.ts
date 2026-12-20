@@ -1,5 +1,4 @@
 import { randomUUID } from 'crypto';
-import { env } from '../config/env';
 import { getRedis } from './redis';
 
 export class SessionBusyError extends Error {
@@ -9,8 +8,8 @@ export class SessionBusyError extends Error {
   }
 }
 
-const DEFAULT_TTL_MS = 60_000;
-const DEFAULT_WAIT_MS = 15_000;
+const DEFAULT_TTL_MS = 30_000;
+const DEFAULT_WAIT_MS = 10_000;
 const POLL_MS = 100;
 const RELEASE_SCRIPT =
   "if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) end return 0";
@@ -40,7 +39,7 @@ export async function withAccountLock<T>(
 
   const ttlMs = opts.ttlMs ?? DEFAULT_TTL_MS;
   const waitMs = opts.waitMs ?? DEFAULT_WAIT_MS;
-  const key = `${env.RATE_LIMIT_REDIS_PREFIX}:lock:account:${accountId}`;
+  const key = `sg:lock:session:${accountId}`;
   const token = randomUUID();
   const deadline = Date.now() + waitMs;
 

@@ -51,19 +51,25 @@ describe('withAccountLock', () => {
     await expect(second).resolves.toBe('b');
     expect(order).toEqual(['first:start', 'first:end', 'second']);
     expect(redis.store.size).toBe(0);
+    expect(redis.set.mock.calls[0]).toEqual(['sg:lock:session:1', expect.any(String), 'PX', 30000, 'NX']);
+    expect(redis.eval.mock.calls[0][2]).toBe('sg:lock:session:1');
     expect(redis.eval.mock.calls[0][0]).toContain("redis.call('get',KEYS[1])==ARGV[1]");
   });
 
-  it('throws SessionBusyError after waitMs', async () => {
+  it('throws SessionBusyError after default 10s waitMs', async () => {
     jest.useFakeTimers();
     const redis = fakeRedis();
     redis.store.set('held', 'x');
     redis.set.mockResolvedValue(null);
     (getRedis as jest.Mock).mockReturnValue(redis);
     const fn = jest.fn(async () => 'never');
-    const promise = withAccountLock(2, fn, { waitMs: 500 });
+    const promise = withAccountLock(2, fn);
+    let settled = false;
+    promise.catch(() => undefined).finally(() => { settled = true; });
     const assertion = expect(promise).rejects.toBeInstanceOf(SessionBusyError);
-    await jest.advanceTimersByTimeAsync(700);
+    await jest.advanceTimersByTimeAsync(9_800);
+    expect(settled).toBe(false);
+    await jest.advanceTimersByTimeAsync(400);
     await assertion;
     expect(fn).not.toHaveBeenCalled();
     expect(redis.set.mock.calls.length).toBeGreaterThan(2);
@@ -74,7 +80,7 @@ describe('withAccountLock', () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     await expect(withAccountLock(3, async () => 42)).resolves.toBe(42);
     await expect(withAccountLock(3, async () => 43)).resolves.toBe(43);
-    expect(warn.mock.calls.length).toBeLessThanOrEqual(1);
+    expect(warn).toHaveBeenCalledTimes(1);
     warn.mockRestore();
   });
 
