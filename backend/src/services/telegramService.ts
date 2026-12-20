@@ -4,26 +4,111 @@ import { env } from '../config/env';
 type TelegramSendOptions = {
   parseMode?: 'Markdown' | 'HTML';
   inlineKeyboard?: Array<Array<{ text: string; callbackData: string }>>;
+  /** Delay before the message is enqueued. */
+  delayMs?: number;
 };
+
+type QueueItem = {
+  payload: Record<string, unknown>;
+};
+
+const SEND_SPACING_MS = 35;
+const MAX_5XX_RETRIES = 3;
+const REQUEST_TIMEOUT_MS = 10000;
+
+const queue: QueueItem[] = [];
+let worker: Promise<void> | null = null;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+}
+
+type TelegramError = {
+  response?: { status?: number; data?: { description?: string; parameters?: { retry_after?: number } } };
+  code?: string;
+};
+
+function describeError(error: unknown): string {
+  const e = error as TelegramError;
+  const status = e?.response?.status;
+  const description = e?.response?.data?.description;
+  // Never log the error object or its URL: the request URL contains the bot token.
+  return [status ? `status=${status}` : '', description ?? '', !status && e?.code ? `code=${e.code}` : '']
+    .filter(Boolean)
+    .join(' ') || 'unknown error';
+}
+
+async function deliver(item: QueueItem): Promise<void> {
+  let retries5xx = 0;
+  for (;;) {
+    try {
+      await axios.post(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, item.payload, {
+        timeout: REQUEST_TIMEOUT_MS
+      });
+      return;
+    } catch (error) {
+      const e = error as TelegramError;
+      const status = e?.response?.status;
+
+      if (status === 429) {
+        const retryAfter = Number(e.response?.data?.parameters?.retry_after);
+        await sleep((Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 1) * 1000);
+        continue;
+      }
+
+      const retryable = status === undefined || status >= 500;
+      if (retryable && retries5xx < MAX_5XX_RETRIES) {
+        retries5xx += 1;
+        await sleep(1000 * retries5xx);
+        continue;
+      }
+
+      console.error('Telegram send error:', describeError(error));
+      return;
+    }
+  }
+}
+
+async function runWorker(): Promise<void> {
+  while (queue.length > 0) {
+    const item = queue.shift() as QueueItem;
+    await deliver(item);
+    await sleep(SEND_SPACING_MS);
+  }
+  worker = null;
+}
+
+function enqueue(item: QueueItem): void {
+  queue.push(item);
+  if (!worker) {
+    worker = runWorker();
+  }
+}
+
+export async function flushTelegramQueueForTests(): Promise<void> {
+  while (worker) {
+    await worker;
+  }
+}
 
 export async function sendTelegramMessage(
   telegramUserId: string | number,
-  text: string,
+  text: string | (() => string),
   options?: TelegramSendOptions
 ): Promise<void> {
   if (!env.TELEGRAM_BOT_TOKEN) {
     return;
   }
 
-  try {
+  const build = (): QueueItem => {
     const payload: Record<string, unknown> = {
       chat_id: telegramUserId,
-      text
+      text: typeof text === 'function' ? text() : text,
+      parse_mode: options?.parseMode ?? 'HTML'
     };
-
-    if (options?.parseMode) {
-      payload.parse_mode = options.parseMode;
-    }
 
     if (options?.inlineKeyboard && options.inlineKeyboard.length > 0) {
       payload.reply_markup = {
@@ -35,12 +120,14 @@ export async function sendTelegramMessage(
         )
       };
     }
+    return { payload };
+  };
 
-    await axios.post(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-      ...payload
-    });
-  } catch (error) {
-    // Silent fail: the app continues to work without Telegram delivery guarantees.
-    console.error('Telegram send error:', error);
+  if (options?.delayMs && options.delayMs > 0) {
+    const timer = setTimeout(() => enqueue(build()), options.delayMs);
+    timer.unref?.();
+    return;
   }
+
+  enqueue(build());
 }

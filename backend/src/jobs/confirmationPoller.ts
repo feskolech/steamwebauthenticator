@@ -19,6 +19,7 @@ import {
   telegramNextSteamCode
 } from '../services/telegramCopy';
 import { wsHub } from '../services/wsHub';
+import { escapeHtml } from '../utils/html';
 import { sendTelegramMessage } from '../services/telegramService';
 import {
   buildSessionExpiredMessage,
@@ -71,14 +72,11 @@ async function sendLoginCodeAlert(params: {
       }
     );
 
-    const timeout = setTimeout(() => {
-      void sendTelegramMessage(
-        params.telegramUserId,
-        telegramNextSteamCode(params.language, params.alias, generateSteamCode(params.sharedSecret))
-      );
-    }, (ttlSec + 1) * 1000);
-
-    timeout.unref();
+    void sendTelegramMessage(
+      params.telegramUserId,
+      () => telegramNextSteamCode(params.language, params.alias, generateSteamCode(params.sharedSecret)),
+      { delayMs: (ttlSec + 1) * 1000 }
+    );
     return;
   }
 
@@ -232,7 +230,7 @@ async function runCycle(app: FastifyInstance): Promise<void> {
                   account.telegram_user_id,
                   telegramKind
                     ? telegramNewConfirmationText(account.language, telegramKind, account.alias, confirmation.headline)
-                    : `New ${kind} confirmation for ${account.alias}: ${confirmation.headline}`,
+                    : `New ${escapeHtml(kind)} confirmation for <b>${escapeHtml(account.alias)}</b>: ${escapeHtml(confirmation.headline)}`,
                   telegramKind
                     ? {
                         inlineKeyboard: telegramConfirmationInlineKeyboard(

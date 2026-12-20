@@ -90,13 +90,11 @@ async function sendLoginCodeAlert(params: {
       }
     );
 
-    const timeout = setTimeout(() => {
-      void sendTelegramMessage(
-        params.telegramUserId,
-        telegramNextSteamCode(params.language, params.alias, generateSteamCode(params.sharedSecret))
-      );
-    }, (ttlSec + 1) * 1000);
-    timeout.unref();
+    void sendTelegramMessage(
+      params.telegramUserId,
+      () => telegramNextSteamCode(params.language, params.alias, generateSteamCode(params.sharedSecret)),
+      { delayMs: (ttlSec + 1) * 1000 }
+    );
     return;
   }
 
