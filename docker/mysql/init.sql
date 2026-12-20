@@ -77,9 +77,24 @@ CREATE TABLE IF NOT EXISTS account_sessions (
   id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   account_id BIGINT UNSIGNED NOT NULL,
   session_json LONGTEXT NOT NULL,
+  version INT NOT NULL DEFAULT 0,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   CONSTRAINT uq_account_sessions_account UNIQUE (account_id),
   CONSTRAINT fk_account_sessions_account FOREIGN KEY (account_id) REFERENCES user_accounts(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS account_session_health (
+  account_id BIGINT UNSIGNED PRIMARY KEY,
+  status ENUM('ok','refreshing','attention','broken') NOT NULL DEFAULT 'ok',
+  reason VARCHAR(32) NULL,
+  fail_count INT NOT NULL DEFAULT 0,
+  first_fail_at TIMESTAMP NULL,
+  next_poll_at TIMESTAMP NULL,
+  last_ok_at TIMESTAMP NULL,
+  last_error_at TIMESTAMP NULL,
+  notified_status VARCHAR(16) NULL,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_account_session_health_account FOREIGN KEY (account_id) REFERENCES user_accounts(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS account_tag_assignments (

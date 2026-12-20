@@ -213,6 +213,26 @@ async function ensureSchemaUpgrades(): Promise<void> {
     )`
   );
 
+  if (!(await hasColumn('account_sessions', 'version'))) {
+    await execute('ALTER TABLE account_sessions ADD COLUMN version INT NOT NULL DEFAULT 0');
+  }
+
+  await execute(
+    `CREATE TABLE IF NOT EXISTS account_session_health (
+      account_id BIGINT UNSIGNED PRIMARY KEY,
+      status ENUM('ok','refreshing','attention','broken') NOT NULL DEFAULT 'ok',
+      reason VARCHAR(32) NULL,
+      fail_count INT NOT NULL DEFAULT 0,
+      first_fail_at TIMESTAMP NULL,
+      next_poll_at TIMESTAMP NULL,
+      last_ok_at TIMESTAMP NULL,
+      last_error_at TIMESTAMP NULL,
+      notified_status VARCHAR(16) NULL,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      CONSTRAINT fk_account_session_health_account FOREIGN KEY (account_id) REFERENCES user_accounts(id) ON DELETE CASCADE
+    )`
+  );
+
   const webauthnChallengeUserNullable = await isColumnNullable('webauthn_challenges', 'user_id');
   if (webauthnChallengeUserNullable === false) {
     await execute('ALTER TABLE webauthn_challenges MODIFY COLUMN user_id BIGINT UNSIGNED NULL');
