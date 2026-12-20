@@ -2,6 +2,7 @@ import { EventEmitter } from 'events';
 import { env } from '../config/env';
 import { execute, queryRows } from '../db/pool';
 import { withAccountLock } from '../utils/accountLock';
+import { toApiError, type ApiErrorCode } from '../utils/apiErrors';
 import { decryptForUser, encryptForUser } from '../utils/crypto';
 import { parseMaFile, type MaFile, type SteamSessionState } from '../utils/mafile';
 import {
@@ -102,10 +103,33 @@ async function recordRecoveryIfNeeded(
   }
 }
 
+/** Errors that say nothing about the session's health: a busy lock or a client-side/user problem. */
+const NON_HEALTH_CODES = new Set<ApiErrorCode>([
+  'SESSION_BUSY',
+  'QR_EXPIRED',
+  'QR_INVALID',
+  'QR_NEEDS_MOBILE_TOKEN',
+  'CONFIRMATION_GONE',
+  'STEAM_GUARD_INVALID',
+  'STEAM_GUARD_UNSUPPORTED',
+  'STEAM_INVALID_PASSWORD'
+]);
+
+/**
+ * Must be called while holding the account lock. A failure of the session callback is always transient:
+ * only a failed refresh may mark a session broken.
+ */
+async function recordFnFailure(ref: AccountRef, error: unknown, source: SessionSource): Promise<void> {
+  if (NON_HEALTH_CODES.has(toApiError(error).code)) {
+    return;
+  }
+  await recordHealth(ref, { type: 'failure', kind: 'transient' }, source);
+}
+
 /**
  * Single entry point for anything that uses an account's Steam session.
  * Under the per-account lock: load → refresh if needed → save (optimistic) → run fn,
- * retrying fn once after a session-expired error.
+ * retrying fn once after a session-expired error. A final fn failure is recorded as a transient health failure.
  */
 export async function withAccountSession<T>(
   ref: AccountRef,
@@ -150,10 +174,16 @@ export async function withAccountSession<T>(
       result = await fn({ ma, session });
     } catch (error) {
       if (refreshed || !isSteamSessionExpiredError(error)) {
+        await recordFnFailure(ref, error, source);
         throw error;
       }
       await refresh();
-      result = await fn({ ma, session });
+      try {
+        result = await fn({ ma, session });
+      } catch (retryError) {
+        await recordFnFailure(ref, retryError, source);
+        throw retryError;
+      }
     }
 
     if (!refreshed) {

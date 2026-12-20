@@ -181,4 +181,44 @@ describe('withAccountSession', () => {
     expect(events).toEqual([]);
     expect(saveHealth).toHaveBeenCalledTimes(1);
   });
+
+  it('fn failure records a transient failure, never broken', async () => {
+    useStore({ token: 'ok' });
+    await expect(withAccountSession(ref, async () => { throw new Error('AccessDenied'); })).rejects.toThrow('AccessDenied');
+    expect(health?.status).toBe('ok');
+    expect(health?.failCount).toBe(1);
+    expect(health?.lastErrorAt).toBeInstanceOf(Date);
+  });
+
+  it('needauth after a successful refresh backs off as transient', async () => {
+    useStore({ token: 'old' });
+    (refreshSteamSession as jest.Mock).mockResolvedValue({ token: 'new' });
+    const fn = jest.fn().mockRejectedValue(new Error('Steam session expired'));
+    await expect(withAccountSession(ref, fn)).rejects.toThrow('Steam session expired');
+    expect(fn).toHaveBeenCalledTimes(2);
+    expect(health?.status).toBe('ok');
+    expect(health?.failCount).toBe(1);
+  });
+
+  it('busy and client-side errors from fn do not touch health', async () => {
+    const { SessionBusyError } = jest.requireActual('../src/utils/accountLock');
+    const { ApiError } = jest.requireActual('../src/utils/apiErrors');
+    useStore({ token: 'ok' });
+    health = {
+      status: 'broken', reason: 'revoked', failCount: 2, firstFailAt: new Date(), nextPollAt: null,
+      lastOkAt: null, lastErrorAt: new Date(), notifiedStatus: null
+    };
+    const clientErrors = [
+      new SessionBusyError(7),
+      new ApiError('QR_EXPIRED'),
+      new ApiError('CONFIRMATION_GONE'),
+      Object.assign(new Error('Steam rejected the generated Steam Guard code.'), { code: 'STEAM_GUARD_INVALID' }),
+      Object.assign(new Error('Steam rejected the password.'), { code: 'STEAM_INVALID_PASSWORD' }),
+      new Error('The QR code is not a valid Steam login challenge.')
+    ];
+    for (const err of clientErrors) {
+      await expect(withAccountSession(ref, async () => { throw err; })).rejects.toBe(err);
+    }
+    expect(saveHealth).not.toHaveBeenCalled();
+  });
 });
