@@ -2,6 +2,7 @@ import { createHmac } from 'crypto';
 import axios from 'axios';
 import SteamTotp from 'steam-totp';
 import type { MaFile, SteamSessionState } from '../utils/mafile';
+import { qrApprovalError } from '../utils/apiErrors';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { LoginApprover, LoginSession } = require('steam-session');
 
@@ -269,9 +270,14 @@ export async function approveSteamQrLogin(params: {
   const qrChallengeUrl = normalizeSteamQrChallengeUrl(params.qrChallengeUrl);
   const mobile = await getMobileAccessToken(params.ma, params.session);
   const approver = new LoginApprover(mobile.accessToken, params.ma.shared_secret);
-  const info = await approver.getAuthSessionInfo(qrChallengeUrl);
-
-  await approver.approveAuthSession({ qrChallengeUrl, approve: true });
+  let info: any;
+  try {
+    info = await approver.getAuthSessionInfo(qrChallengeUrl);
+    await approver.approveAuthSession({ qrChallengeUrl, approve: true });
+  } catch (error) {
+    // FileNotFound / Expired here means the QR challenge itself is gone, not the account session.
+    throw qrApprovalError(error);
+  }
 
   return {
     info: {

@@ -1,4 +1,4 @@
-import type { FastifyPluginAsync, FastifyReply } from 'fastify';
+import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { execute, queryRows } from '../db/pool';
 import { decryptForUser, encryptForUser } from '../utils/crypto';
 import { encodeAccountSession } from '../utils/accountSession';
@@ -13,8 +13,15 @@ import {
 } from '../services/steamEnrollmentService';
 import { listAccountTagsByAccountIds } from '../services/accountOrganizationService';
 import { clearSessionExpiredNotifications } from '../services/sessionNotificationService';
-import { reconnectWithoutPassword, reconnectWithPassword } from '../services/steamSessionManager';
-import { SessionBusyError } from '../utils/accountLock';
+import {
+  getSessionHealth,
+  reconnectWithoutPassword,
+  reconnectWithPassword
+} from '../services/steamSessionManager';
+import type { SessionHealth } from '../services/sessionHealth';
+import { forceSaveSession, loadSession, type AccountRef } from '../services/sessionStore';
+import { withAccountLock } from '../utils/accountLock';
+import { sendApiError } from '../utils/apiErrors';
 
 type AccountRow = {
   id: number;
@@ -87,22 +94,19 @@ async function afterReconnect(ref: { accountId: number; userId: number }): Promi
   return rows[0]?.steamid ?? null;
 }
 
-function sendReconnectError(reply: FastifyReply, error: unknown, fallback: string) {
-  if (error instanceof SessionBusyError) {
-    return reply.code(409).send({ code: 'SESSION_BUSY', message: error.message });
+/** Health is informational in list/detail views: a failure to compute it must not fail the whole response. */
+async function sessionHealthOrFallback(request: FastifyRequest, ref: AccountRef): Promise<SessionHealth> {
+  try {
+    return await getSessionHealth(ref);
+  } catch (error) {
+    request.log.warn({ accountId: ref.accountId, err: error }, 'Failed to load session health');
+    return { status: 'attention', canApproveQr: false };
   }
-  // Steam login errors carry a STEAM_* code (see steamMobileLogin.SteamLoginError).
-  const code = (error as { code?: unknown })?.code;
-  if (typeof code === 'string' && code.startsWith('STEAM_')) {
-    const message = error instanceof Error ? error.message : fallback;
-    return reply.code(code === 'STEAM_RATE_LIMITED' ? 429 : 400).send({ code, message });
-  }
-  const message = error instanceof Error && error.message ? error.message : fallback;
-  return reply.code(400).send({ message });
 }
 
 const accountRoutes: FastifyPluginAsync = async (app) => {
   app.get('/api/accounts', { preHandler: app.authenticate }, async (request) => {
+    const user = await getUserSecret(request.user.id);
     const accounts = await queryRows<any[]>(
       `SELECT a.id, a.alias, a.account_name, a.steamid, a.source, a.auto_confirm, a.auto_confirm_trades,
               a.auto_confirm_trade_mode, a.auto_confirm_logins, a.auto_confirm_delay_sec, a.last_code, a.last_active, a.created_at,
@@ -119,9 +123,18 @@ const accountRoutes: FastifyPluginAsync = async (app) => {
       request.user.id,
       accounts.map((item) => Number(item.id))
     );
+    const healths = await Promise.all(
+      accounts.map((item) =>
+        sessionHealthOrFallback(request, {
+          accountId: Number(item.id),
+          userId: user.id,
+          passwordHash: user.password_hash
+        })
+      )
+    );
 
     return {
-      items: accounts.map((item) => ({
+      items: accounts.map((item, index) => ({
         id: item.id,
         alias: item.alias,
         accountName: item.account_name,
@@ -138,7 +151,8 @@ const accountRoutes: FastifyPluginAsync = async (app) => {
         folderName: item.folder_name,
         tags: tagMap.get(Number(item.id)) ?? [],
         createdAt: item.created_at,
-        hasRecoveryCode: Boolean(item.has_recovery_code)
+        hasRecoveryCode: Boolean(item.has_recovery_code),
+        sessionHealth: healths[index]
       }))
     };
   });
@@ -181,7 +195,13 @@ const accountRoutes: FastifyPluginAsync = async (app) => {
     async (request, reply) => {
       try {
         const account = await getAccountByOwner(request.user.id, Number(request.params.accountId));
+        const user = await getUserSecret(request.user.id);
         const tagMap = await listAccountTagsByAccountIds(request.user.id, [account.id]);
+        const sessionHealth = await sessionHealthOrFallback(request, {
+          accountId: account.id,
+          userId: user.id,
+          passwordHash: user.password_hash
+        });
 
         return {
           id: account.id,
@@ -200,7 +220,8 @@ const accountRoutes: FastifyPluginAsync = async (app) => {
           folderName: account.folder_name,
           tags: tagMap.get(account.id) ?? [],
           createdAt: account.created_at,
-          hasRecoveryCode: Boolean(account.encrypted_revocation_code)
+          hasRecoveryCode: Boolean(account.encrypted_revocation_code),
+          sessionHealth
         };
       } catch (error: any) {
         return reply.code(404).send({ message: error.message });
@@ -556,20 +577,23 @@ const accountRoutes: FastifyPluginAsync = async (app) => {
         ? request.body.steamLoginSecure.split('||')[1]
         : undefined;
 
-    const session = {
-      steamid: request.body.steamid,
-      steamLoginSecure: request.body.steamLoginSecure,
-      sessionid: request.body.sessionid,
-      oauthToken: request.body.oauthToken ?? cookieTokenPart,
-      refreshToken: request.body.refreshToken
-    };
-
-    await execute(
-      `INSERT INTO account_sessions (account_id, session_json)
-       VALUES (?, ?)
-       ON DUPLICATE KEY UPDATE session_json = VALUES(session_json)`,
-      [accountId, encodeAccountSession(session, user.password_hash, user.id)]
-    );
+    const ref = { accountId, userId: user.id, passwordHash: user.password_hash };
+    try {
+      // Under the account lock so a concurrent refresh cannot overwrite (or be overwritten by) the manual session.
+      await withAccountLock(accountId, async () => {
+        const stored = await loadSession(ref);
+        await forceSaveSession(ref, {
+          steamid: request.body.steamid,
+          steamLoginSecure: request.body.steamLoginSecure,
+          sessionid: request.body.sessionid,
+          oauthToken: request.body.oauthToken ?? cookieTokenPart,
+          // Keep the stored refresh token unless a new one was supplied: dropping it disables self-healing.
+          refreshToken: request.body.refreshToken || stored.session?.refreshToken
+        });
+      });
+    } catch (error) {
+      return sendApiError(request, reply, error);
+    }
     await clearSessionExpiredNotifications(request.user.id, accountId);
 
     await execute(
@@ -610,7 +634,7 @@ const accountRoutes: FastifyPluginAsync = async (app) => {
       const steamid = await afterReconnect(ref);
       return { success: true, steamid, sessionHealth };
     } catch (error) {
-      return sendReconnectError(reply, error, 'Failed to refresh Steam session');
+      return sendApiError(request, reply, error);
     }
   });
 
@@ -638,7 +662,7 @@ const accountRoutes: FastifyPluginAsync = async (app) => {
         await afterReconnect(ref);
         return { sessionHealth };
       } catch (error) {
-        return sendReconnectError(reply, error, 'Failed to upgrade Steam session');
+        return sendApiError(request, reply, error);
       }
     }
   );

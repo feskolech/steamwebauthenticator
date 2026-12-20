@@ -21,7 +21,15 @@ jest.mock('../src/services/steamService', () => {
   const actual = jest.requireActual('../src/services/steamService');
   return {
     ...actual,
-    respondToConfirmationWithSessionRecovery: jest.fn()
+    respondToConfirmation: jest.fn()
+  };
+});
+
+jest.mock('../src/services/steamSessionManager', () => {
+  const actual = jest.requireActual('../src/services/steamSessionManager');
+  return {
+    ...actual,
+    withAccountSession: jest.fn()
   };
 });
 
@@ -35,7 +43,8 @@ import { buildApp } from '../src/app';
 import { env } from '../src/config/env';
 import { execute, queryRows } from '../src/db/pool';
 import { encryptForUser } from '../src/utils/crypto';
-import { respondToConfirmationWithSessionRecovery } from '../src/services/steamService';
+import { respondToConfirmation } from '../src/services/steamService';
+import { withAccountSession } from '../src/services/steamSessionManager';
 import { wsHub } from '../src/services/wsHub';
 
 const USER_ID = 7;
@@ -45,9 +54,17 @@ const IDENTITY_SECRET = Buffer.from('steamguard-test-identity-secret').toString(
 
 const queryRowsMock = queryRows as jest.MockedFunction<typeof queryRows>;
 const executeMock = execute as jest.MockedFunction<typeof execute>;
-const respondMock = respondToConfirmationWithSessionRecovery as jest.MockedFunction<
-  typeof respondToConfirmationWithSessionRecovery
->;
+const respondMock = respondToConfirmation as jest.MockedFunction<typeof respondToConfirmation>;
+const withAccountSessionMock = withAccountSession as jest.MockedFunction<typeof withAccountSession>;
+const FIXTURE_CTX = {
+  ma: {
+    account_name: 'main',
+    shared_secret: SHARED_SECRET,
+    identity_secret: IDENTITY_SECRET,
+    steamid: '76561198000000001'
+  },
+  session: null
+} as never;
 const wsHubMock = wsHub.sendToUser as jest.MockedFunction<typeof wsHub.sendToUser>;
 
 function botHeaders() {
@@ -73,6 +90,8 @@ describe('telegram bot internal API routes', () => {
     queryRowsMock.mockReset();
     executeMock.mockReset();
     respondMock.mockReset();
+    withAccountSessionMock.mockReset();
+    withAccountSessionMock.mockImplementation(async (_ref, fn) => fn(FIXTURE_CTX));
   });
 
   it('links Telegram users with valid /add codes', async () => {
@@ -193,11 +212,10 @@ describe('telegram bot internal API routes', () => {
   it('confirms trade ids from /confirm and marks cache confirmed', async () => {
     queryRowsMock
       .mockResolvedValueOnce([{ id: USER_ID, password_hash: PASSWORD_HASH, language: 'en' }] as never)
-      .mockResolvedValueOnce([{ id: 11, encrypted_ma: encryptedMa() }] as never)
-      .mockResolvedValueOnce([] as never)
+      .mockResolvedValueOnce([{ id: 11 }] as never)
       .mockResolvedValueOnce([{ nonce: 'nonce-1' }] as never);
     executeMock.mockResolvedValue({ affectedRows: 1 } as never);
-    respondMock.mockResolvedValueOnce({ success: true, session: null, refreshed: false });
+    respondMock.mockResolvedValueOnce(true);
 
     const app = await buildApp();
     const response = await app.inject({
@@ -213,6 +231,11 @@ describe('telegram bot internal API routes', () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({ success: true, language: 'en' });
+    expect(withAccountSessionMock).toHaveBeenCalledWith(
+      { accountId: 11, userId: USER_ID, passwordHash: PASSWORD_HASH },
+      expect.any(Function),
+      { source: 'bot' }
+    );
     expect(respondMock).toHaveBeenCalledWith(
       expect.objectContaining({ confirmationId: '9001', nonce: 'nonce-1', accept: true })
     );
@@ -233,13 +256,11 @@ describe('telegram bot internal API routes', () => {
           confirmation_id: 'auth:1',
           nonce: 'nonce-1',
           kind: 'login',
-          encrypted_ma: encryptedMa(),
           status: 'pending'
         }
-      ] as never)
-      .mockResolvedValueOnce([] as never);
+      ] as never);
     executeMock.mockResolvedValue({ affectedRows: 1 } as never);
-    respondMock.mockResolvedValueOnce({ success: true, session: null, refreshed: false });
+    respondMock.mockResolvedValueOnce(true);
 
     const app = await buildApp();
     const response = await app.inject({
@@ -261,6 +282,7 @@ describe('telegram bot internal API routes', () => {
     expect(respondMock).toHaveBeenCalledWith(
       expect.objectContaining({ confirmationId: 'auth:1', nonce: 'nonce-1', accept: false })
     );
+    expect(executeMock).toHaveBeenNthCalledWith(1, expect.stringContaining("SET status = 'processing'"), [44]);
     expect(executeMock).toHaveBeenCalledWith(expect.stringContaining('UPDATE confirmations_cache SET status = ?'), [
       'rejected',
       44
@@ -269,6 +291,92 @@ describe('telegram bot internal API routes', () => {
       accountId: 11,
       confirmationId: 'auth:1'
     });
+
+    await app.close();
+  });
+
+  function respondQueryRows() {
+    queryRowsMock.mockImplementation((async (sql: string) => {
+      if (sql.includes('FROM users WHERE telegram_user_id')) {
+        return [{ id: USER_ID, password_hash: PASSWORD_HASH, language: 'en' }];
+      }
+      if (sql.includes('FROM confirmations_cache c')) {
+        return [{ account_id: 11, confirmation_id: '9001', nonce: 'nonce-1', kind: 'trade', status: 'pending' }];
+      }
+      return [];
+    }) as never);
+  }
+
+  it('respond claims row once: parallel callbacks reach Steam once, the loser gets CONFIRMATION_GONE', async () => {
+    respondQueryRows();
+    let claimed = false;
+    executeMock.mockImplementation((async (sql: string) => {
+      if (sql.includes("SET status = 'processing'")) {
+        const affectedRows = claimed ? 0 : 1;
+        claimed = true;
+        return { affectedRows };
+      }
+      return { affectedRows: 1 };
+    }) as never);
+    respondMock.mockResolvedValue(true);
+
+    const app = await buildApp();
+    const payload = { telegramUserId: '12345', cacheId: 44, accept: true };
+    const [first, second] = await Promise.all([
+      app.inject({ method: 'POST', url: '/api/telegram/bot/respond', headers: botHeaders(), payload }),
+      app.inject({ method: 'POST', url: '/api/telegram/bot/respond', headers: botHeaders(), payload })
+    ]);
+
+    expect(respondMock).toHaveBeenCalledTimes(1);
+    const statuses = [first.statusCode, second.statusCode].sort();
+    expect(statuses).toEqual([200, 409]);
+    const loser = first.statusCode === 409 ? first : second;
+    expect(loser.json()).toMatchObject({ code: 'CONFIRMATION_GONE' });
+
+    await app.close();
+  });
+
+  it('respond resets the claim to pending when Steam fails', async () => {
+    respondQueryRows();
+    executeMock.mockResolvedValue({ affectedRows: 1 } as never);
+    respondMock.mockRejectedValueOnce(Object.assign(new Error('Steam request failed'), { code: 'ECONNRESET' }));
+
+    const app = await buildApp();
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/telegram/bot/respond',
+      headers: botHeaders(),
+      payload: { telegramUserId: '12345', cacheId: 44, accept: true }
+    });
+
+    expect(response.statusCode).toBe(502);
+    expect(response.json()).toMatchObject({ code: 'STEAM_UNAVAILABLE' });
+    expect(executeMock).toHaveBeenCalledWith(
+      expect.stringContaining("SET status = 'pending'"),
+      [44]
+    );
+
+    await app.close();
+  });
+
+  it('codes skips broken account and still returns the other codes', async () => {
+    queryRowsMock
+      .mockResolvedValueOnce([{ id: USER_ID, password_hash: PASSWORD_HASH }] as never)
+      .mockResolvedValueOnce([
+        { id: 10, alias: 'broken', encrypted_ma: 'not-a-valid-ciphertext' },
+        { id: 11, alias: 'main', encrypted_ma: encryptedMa() }
+      ] as never);
+
+    const app = await buildApp();
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/telegram/bot/codes/12345',
+      headers: botHeaders()
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json().items).toHaveLength(1);
+    expect(response.json().items[0]).toMatchObject({ accountId: 11, alias: 'main', code: expect.any(String) });
 
     await app.close();
   });

@@ -1,15 +1,15 @@
-import type { FastifyPluginAsync } from 'fastify';
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { execute, queryRows } from '../db/pool';
-import { decryptForUser } from '../utils/crypto';
-import { decodeAccountSession, encodeAccountSession } from '../utils/accountSession';
-import { parseMaFile, type SteamSessionState } from '../utils/mafile';
+import { sendApiError } from '../utils/apiErrors';
 import { requireSensitiveAuth } from '../utils/sensitiveAuth';
 import {
   approveSteamQrLogin,
   generateSteamCode,
-  listConfirmationsWithSessionRecovery,
-  respondToConfirmationWithSessionRecovery
+  listConfirmations,
+  respondToConfirmation
 } from '../services/steamService';
+import type { AccountRef } from '../services/sessionStore';
+import { withAccountSession } from '../services/steamSessionManager';
 import {
   telegramConfirmationInlineKeyboard,
   telegramLoginCodeAlert,
@@ -19,14 +19,12 @@ import {
 } from '../services/telegramCopy';
 import { wsHub } from '../services/wsHub';
 import { sendTelegramMessage } from '../services/telegramService';
-import { clearSessionExpiredNotifications } from '../services/sessionNotificationService';
 import { createUserNotification } from '../services/webhookService';
 
 type AccountBundle = {
   id: number;
   user_id: number;
   alias: string;
-  encrypted_ma: string;
   password_hash: string;
   telegram_user_id: string | null;
   telegram_notify_login_codes: number;
@@ -36,9 +34,9 @@ type AccountBundle = {
 const STALE_PENDING_RECONCILE_MINUTES = 2;
 const STALE_PENDING_TTL_MINUTES = 30;
 
-async function getAccountBundle(userId: number, accountId: number): Promise<AccountBundle> {
+async function findAccountBundle(userId: number, accountId: number): Promise<AccountBundle | null> {
   const rows = await queryRows<AccountBundle[]>(
-    `SELECT a.id, a.user_id, a.alias, a.encrypted_ma, u.password_hash, u.telegram_user_id, u.telegram_notify_login_codes, u.language
+    `SELECT a.id, a.user_id, a.alias, u.password_hash, u.telegram_user_id, u.telegram_notify_login_codes, u.language
      FROM user_accounts a
      JOIN users u ON u.id = a.user_id
      WHERE a.id = ? AND a.user_id = ?
@@ -46,12 +44,15 @@ async function getAccountBundle(userId: number, accountId: number): Promise<Acco
     [accountId, userId]
   );
 
-  const account = rows[0];
-  if (!account) {
-    throw new Error('Account not found');
-  }
+  return rows[0] ?? null;
+}
 
-  return account;
+function accountRef(account: AccountBundle): AccountRef {
+  return { accountId: account.id, userId: account.user_id, passwordHash: account.password_hash };
+}
+
+function accountNotFound(reply: FastifyReply) {
+  return reply.code(404).send({ message: 'Account not found' });
 }
 
 function resolveCodeTtlSec(nowSec: number): number {
@@ -115,33 +116,6 @@ async function sendLoginCodeAlert(params: {
   );
 }
 
-async function getSession(accountId: number, passwordHash: string, userId: number): Promise<SteamSessionState | null> {
-  const rows = await queryRows<{ session_json: string }[]>(
-    'SELECT session_json FROM account_sessions WHERE account_id = ? LIMIT 1',
-    [accountId]
-  );
-
-  if (!rows[0]) {
-    return null;
-  }
-
-  return decodeAccountSession(rows[0].session_json, passwordHash, userId);
-}
-
-async function storeSession(
-  accountId: number,
-  session: SteamSessionState,
-  passwordHash: string,
-  userId: number
-): Promise<void> {
-  await execute(
-    `INSERT INTO account_sessions (account_id, session_json)
-     VALUES (?, ?)
-     ON DUPLICATE KEY UPDATE session_json = VALUES(session_json)`,
-    [accountId, encodeAccountSession(session, passwordHash, userId)]
-  );
-}
-
 async function expireStalePendingByKind(
   accountId: number,
   kind: 'trade' | 'login' | 'other',
@@ -173,15 +147,83 @@ async function expireStalePendingByKind(
   );
 }
 
+/** Also sweeps rows stuck in 'processing' (a bot callback that died mid-claim). */
 async function expireOldPending(accountId: number): Promise<void> {
   await execute(
     `UPDATE confirmations_cache
      SET status = 'expired', updated_at = UTC_TIMESTAMP()
      WHERE account_id = ?
-       AND status = 'pending'
+       AND status IN ('pending', 'processing')
        AND updated_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? MINUTE)`,
     [accountId, STALE_PENDING_TTL_MINUTES]
   );
+}
+
+type RespondRequest = FastifyRequest<{
+  Params: { accountId: string; confirmationId: string };
+  Body: { nonce?: string };
+}>;
+
+/** Shared body of the trade/login confirm/reject routes. */
+async function respondToSteamConfirmation(
+  request: RespondRequest,
+  reply: FastifyReply,
+  kind: 'trade' | 'login',
+  accept: boolean
+) {
+  const accountId = Number(request.params.accountId);
+  const confirmationId = request.params.confirmationId;
+
+  const account = await findAccountBundle(request.user.id, accountId);
+  if (!account) {
+    return accountNotFound(reply);
+  }
+
+  try {
+    let nonce = request.body?.nonce;
+    if (!nonce) {
+      const rows = await queryRows<{ nonce: string }[]>(
+        'SELECT nonce FROM confirmations_cache WHERE account_id = ? AND confirmation_id = ? LIMIT 1',
+        [accountId, confirmationId]
+      );
+      nonce = rows[0]?.nonce;
+    }
+
+    if (!nonce) {
+      return reply
+        .code(400)
+        .send({ message: accept ? 'Nonce is required for confirmation' : 'Nonce is required for rejection' });
+    }
+
+    const confirmationNonce = nonce;
+    const success = await withAccountSession(
+      accountRef(account),
+      ({ ma, session }) => respondToConfirmation({ ma, session, confirmationId, nonce: confirmationNonce, accept }),
+      { source: 'web' }
+    );
+
+    if (!success) {
+      return reply.code(400).send({ message: accept ? 'Steam rejected confirmation' : 'Steam rejected operation' });
+    }
+
+    const status = accept ? 'confirmed' : 'rejected';
+    await execute(
+      `UPDATE confirmations_cache
+       SET status = ?, updated_at = UTC_TIMESTAMP()
+       WHERE account_id = ? AND confirmation_id = ?`,
+      [status, accountId, confirmationId]
+    );
+
+    await execute(
+      "INSERT INTO logs (user_id, account_id, type, details) VALUES (?, ?, ?, JSON_OBJECT('confirmationId', ?, 'action', ?))",
+      [request.user.id, accountId, kind, confirmationId, accept ? 'confirm' : 'reject']
+    );
+
+    wsHub.sendToUser(request.user.id, `${kind}:${status}`, { accountId, confirmationId });
+    return { success: true };
+  } catch (error) {
+    return sendApiError(request, reply, error);
+  }
 }
 
 const steamRoutes: FastifyPluginAsync = async (app) => {
@@ -199,16 +241,17 @@ const steamRoutes: FastifyPluginAsync = async (app) => {
       return reply.code(400).send({ message: 'A valid Steam login QR is required' });
     }
 
-    try {
-      const account = await getAccountBundle(request.user.id, accountId);
-      const ma = parseMaFile(decryptForUser(account.encrypted_ma, account.password_hash, account.user_id));
-      const session = await getSession(accountId, account.password_hash, account.user_id);
-      const result = await approveSteamQrLogin({ ma, session, qrChallengeUrl: qrUrl });
+    const account = await findAccountBundle(request.user.id, accountId);
+    if (!account) {
+      return accountNotFound(reply);
+    }
 
-      if (result.refreshed && result.session) {
-        await storeSession(accountId, result.session, account.password_hash, account.user_id);
-        await clearSessionExpiredNotifications(request.user.id, accountId);
-      }
+    try {
+      const result = await withAccountSession(
+        accountRef(account),
+        ({ ma, session }) => approveSteamQrLogin({ ma, session, qrChallengeUrl: qrUrl }),
+        { source: 'web' }
+      );
 
       const location = [result.info.location?.city, result.info.location?.state, result.info.location?.geoloc]
         .filter((value): value is string => Boolean(value))
@@ -226,8 +269,8 @@ const steamRoutes: FastifyPluginAsync = async (app) => {
         ip: result.info.ip ?? null,
         location: location || null
       };
-    } catch (error: any) {
-      return reply.code(400).send({ message: error.message || 'Steam QR login approval failed' });
+    } catch (error) {
+      return sendApiError(request, reply, error);
     }
   });
 
@@ -237,17 +280,17 @@ const steamRoutes: FastifyPluginAsync = async (app) => {
     async (request, reply) => {
       const accountId = Number(request.params.accountId);
 
-      try {
-        const account = await getAccountBundle(request.user.id, accountId);
-        const ma = parseMaFile(decryptForUser(account.encrypted_ma, account.password_hash, account.user_id));
-        const session = await getSession(accountId, account.password_hash, account.user_id);
-        const result = await listConfirmationsWithSessionRecovery(ma, session);
-        const confirmations = result.confirmations;
+      const account = await findAccountBundle(request.user.id, accountId);
+      if (!account) {
+        return accountNotFound(reply);
+      }
 
-        if (result.refreshed && result.session) {
-          await storeSession(accountId, result.session, account.password_hash, account.user_id);
-          await clearSessionExpiredNotifications(request.user.id, accountId);
-        }
+      try {
+        const { confirmations } = await withAccountSession(
+          accountRef(account),
+          async ({ ma, session }) => ({ ma, confirmations: await listConfirmations(ma, session) }),
+          { source: 'web' }
+        );
 
         const trades = confirmations.filter((c) => c.type === 'trade');
         const tradeIds = trades.map((item) => item.id);
@@ -293,8 +336,8 @@ const steamRoutes: FastifyPluginAsync = async (app) => {
         await expireStalePendingByKind(accountId, 'trade', tradeIds);
 
         return { items: trades };
-      } catch (error: any) {
-        return reply.code(400).send({ message: error.message });
+      } catch (error) {
+        return sendApiError(request, reply, error);
       }
     }
   );
@@ -305,17 +348,17 @@ const steamRoutes: FastifyPluginAsync = async (app) => {
     async (request, reply) => {
       const accountId = Number(request.params.accountId);
 
-      try {
-        const account = await getAccountBundle(request.user.id, accountId);
-        const ma = parseMaFile(decryptForUser(account.encrypted_ma, account.password_hash, account.user_id));
-        const session = await getSession(accountId, account.password_hash, account.user_id);
-        const result = await listConfirmationsWithSessionRecovery(ma, session);
-        const confirmations = result.confirmations;
+      const account = await findAccountBundle(request.user.id, accountId);
+      if (!account) {
+        return accountNotFound(reply);
+      }
 
-        if (result.refreshed && result.session) {
-          await storeSession(accountId, result.session, account.password_hash, account.user_id);
-          await clearSessionExpiredNotifications(request.user.id, accountId);
-        }
+      try {
+        const { ma, confirmations } = await withAccountSession(
+          accountRef(account),
+          async ({ ma, session }) => ({ ma, confirmations: await listConfirmations(ma, session) }),
+          { source: 'web' }
+        );
 
         const loginConfirms = confirmations.filter((c) => c.type === 'login');
         const loginIds = loginConfirms.map((item) => item.id);
@@ -389,8 +432,8 @@ const steamRoutes: FastifyPluginAsync = async (app) => {
         await expireStalePendingByKind(accountId, 'login', loginIds);
 
         return { items: loginConfirms };
-      } catch (error: any) {
-        return reply.code(400).send({ message: error.message });
+      } catch (error) {
+        return sendApiError(request, reply, error);
       }
     }
   );
@@ -398,246 +441,30 @@ const steamRoutes: FastifyPluginAsync = async (app) => {
   app.post<{
     Params: { accountId: string; confirmationId: string };
     Body: { nonce?: string };
-  }>('/api/steamauth/:accountId/trades/:confirmationId/confirm', { preHandler: app.authenticate }, async (request, reply) => {
-    const accountId = Number(request.params.accountId);
-    const confirmationId = request.params.confirmationId;
-
-    try {
-      const account = await getAccountBundle(request.user.id, accountId);
-      const ma = parseMaFile(decryptForUser(account.encrypted_ma, account.password_hash, account.user_id));
-      const session = await getSession(accountId, account.password_hash, account.user_id);
-
-      let nonce = request.body?.nonce;
-      if (!nonce) {
-        const rows = await queryRows<{ nonce: string }[]>(
-          'SELECT nonce FROM confirmations_cache WHERE account_id = ? AND confirmation_id = ? LIMIT 1',
-          [accountId, confirmationId]
-        );
-        nonce = rows[0]?.nonce;
-      }
-
-      if (!nonce) {
-        return reply.code(400).send({ message: 'Nonce is required for confirmation' });
-      }
-
-      const response = await respondToConfirmationWithSessionRecovery({
-        ma,
-        session,
-        confirmationId,
-        nonce,
-        accept: true
-      });
-
-      if (response.refreshed && response.session) {
-        await storeSession(accountId, response.session, account.password_hash, account.user_id);
-        await clearSessionExpiredNotifications(request.user.id, accountId);
-      }
-
-      if (!response.success) {
-        return reply.code(400).send({ message: 'Steam rejected confirmation' });
-      }
-
-      await execute(
-        `UPDATE confirmations_cache
-         SET status = 'confirmed', updated_at = UTC_TIMESTAMP()
-         WHERE account_id = ? AND confirmation_id = ?`,
-        [accountId, confirmationId]
-      );
-
-      await execute(
-        "INSERT INTO logs (user_id, account_id, type, details) VALUES (?, ?, 'trade', JSON_OBJECT('confirmationId', ?, 'action', 'confirm'))",
-        [request.user.id, accountId, confirmationId]
-      );
-
-      wsHub.sendToUser(request.user.id, 'trade:confirmed', { accountId, confirmationId });
-      return { success: true };
-    } catch (error: any) {
-      return reply.code(400).send({ message: error.message });
-    }
-  });
+  }>('/api/steamauth/:accountId/trades/:confirmationId/confirm', { preHandler: app.authenticate }, (request, reply) =>
+    respondToSteamConfirmation(request, reply, 'trade', true)
+  );
 
   app.post<{
     Params: { accountId: string; confirmationId: string };
     Body: { nonce?: string };
-  }>('/api/steamauth/:accountId/trades/:confirmationId/reject', { preHandler: app.authenticate }, async (request, reply) => {
-    const accountId = Number(request.params.accountId);
-    const confirmationId = request.params.confirmationId;
-
-    try {
-      const account = await getAccountBundle(request.user.id, accountId);
-      const ma = parseMaFile(decryptForUser(account.encrypted_ma, account.password_hash, account.user_id));
-      const session = await getSession(accountId, account.password_hash, account.user_id);
-
-      let nonce = request.body?.nonce;
-      if (!nonce) {
-        const rows = await queryRows<{ nonce: string }[]>(
-          'SELECT nonce FROM confirmations_cache WHERE account_id = ? AND confirmation_id = ? LIMIT 1',
-          [accountId, confirmationId]
-        );
-        nonce = rows[0]?.nonce;
-      }
-
-      if (!nonce) {
-        return reply.code(400).send({ message: 'Nonce is required for rejection' });
-      }
-
-      const response = await respondToConfirmationWithSessionRecovery({
-        ma,
-        session,
-        confirmationId,
-        nonce,
-        accept: false
-      });
-
-      if (response.refreshed && response.session) {
-        await storeSession(accountId, response.session, account.password_hash, account.user_id);
-        await clearSessionExpiredNotifications(request.user.id, accountId);
-      }
-
-      if (!response.success) {
-        return reply.code(400).send({ message: 'Steam rejected operation' });
-      }
-
-      await execute(
-        `UPDATE confirmations_cache
-         SET status = 'rejected', updated_at = UTC_TIMESTAMP()
-         WHERE account_id = ? AND confirmation_id = ?`,
-        [accountId, confirmationId]
-      );
-
-      await execute(
-        "INSERT INTO logs (user_id, account_id, type, details) VALUES (?, ?, 'trade', JSON_OBJECT('confirmationId', ?, 'action', 'reject'))",
-        [request.user.id, accountId, confirmationId]
-      );
-
-      wsHub.sendToUser(request.user.id, 'trade:rejected', { accountId, confirmationId });
-      return { success: true };
-    } catch (error: any) {
-      return reply.code(400).send({ message: error.message });
-    }
-  });
+  }>('/api/steamauth/:accountId/trades/:confirmationId/reject', { preHandler: app.authenticate }, (request, reply) =>
+    respondToSteamConfirmation(request, reply, 'trade', false)
+  );
 
   app.post<{
     Params: { accountId: string; confirmationId: string };
     Body: { nonce?: string };
-  }>('/api/steamauth/:accountId/logins/:confirmationId/confirm', { preHandler: app.authenticate }, async (request, reply) => {
-    const accountId = Number(request.params.accountId);
-    const confirmationId = request.params.confirmationId;
-
-    try {
-      const account = await getAccountBundle(request.user.id, accountId);
-      const ma = parseMaFile(decryptForUser(account.encrypted_ma, account.password_hash, account.user_id));
-      const session = await getSession(accountId, account.password_hash, account.user_id);
-
-      let nonce = request.body?.nonce;
-      if (!nonce) {
-        const rows = await queryRows<{ nonce: string }[]>(
-          'SELECT nonce FROM confirmations_cache WHERE account_id = ? AND confirmation_id = ? LIMIT 1',
-          [accountId, confirmationId]
-        );
-        nonce = rows[0]?.nonce;
-      }
-
-      if (!nonce) {
-        return reply.code(400).send({ message: 'Nonce is required for confirmation' });
-      }
-
-      const response = await respondToConfirmationWithSessionRecovery({
-        ma,
-        session,
-        confirmationId,
-        nonce,
-        accept: true
-      });
-
-      if (response.refreshed && response.session) {
-        await storeSession(accountId, response.session, account.password_hash, account.user_id);
-        await clearSessionExpiredNotifications(request.user.id, accountId);
-      }
-
-      if (!response.success) {
-        return reply.code(400).send({ message: 'Steam rejected confirmation' });
-      }
-
-      await execute(
-        `UPDATE confirmations_cache
-         SET status = 'confirmed', updated_at = UTC_TIMESTAMP()
-         WHERE account_id = ? AND confirmation_id = ?`,
-        [accountId, confirmationId]
-      );
-
-      await execute(
-        "INSERT INTO logs (user_id, account_id, type, details) VALUES (?, ?, 'login', JSON_OBJECT('confirmationId', ?, 'action', 'confirm'))",
-        [request.user.id, accountId, confirmationId]
-      );
-
-      wsHub.sendToUser(request.user.id, 'login:confirmed', { accountId, confirmationId });
-      return { success: true };
-    } catch (error: any) {
-      return reply.code(400).send({ message: error.message });
-    }
-  });
+  }>('/api/steamauth/:accountId/logins/:confirmationId/confirm', { preHandler: app.authenticate }, (request, reply) =>
+    respondToSteamConfirmation(request, reply, 'login', true)
+  );
 
   app.post<{
     Params: { accountId: string; confirmationId: string };
     Body: { nonce?: string };
-  }>('/api/steamauth/:accountId/logins/:confirmationId/reject', { preHandler: app.authenticate }, async (request, reply) => {
-    const accountId = Number(request.params.accountId);
-    const confirmationId = request.params.confirmationId;
-
-    try {
-      const account = await getAccountBundle(request.user.id, accountId);
-      const ma = parseMaFile(decryptForUser(account.encrypted_ma, account.password_hash, account.user_id));
-      const session = await getSession(accountId, account.password_hash, account.user_id);
-
-      let nonce = request.body?.nonce;
-      if (!nonce) {
-        const rows = await queryRows<{ nonce: string }[]>(
-          'SELECT nonce FROM confirmations_cache WHERE account_id = ? AND confirmation_id = ? LIMIT 1',
-          [accountId, confirmationId]
-        );
-        nonce = rows[0]?.nonce;
-      }
-
-      if (!nonce) {
-        return reply.code(400).send({ message: 'Nonce is required for rejection' });
-      }
-
-      const response = await respondToConfirmationWithSessionRecovery({
-        ma,
-        session,
-        confirmationId,
-        nonce,
-        accept: false
-      });
-
-      if (response.refreshed && response.session) {
-        await storeSession(accountId, response.session, account.password_hash, account.user_id);
-        await clearSessionExpiredNotifications(request.user.id, accountId);
-      }
-
-      if (!response.success) {
-        return reply.code(400).send({ message: 'Steam rejected operation' });
-      }
-
-      await execute(
-        `UPDATE confirmations_cache
-         SET status = 'rejected', updated_at = UTC_TIMESTAMP()
-         WHERE account_id = ? AND confirmation_id = ?`,
-        [accountId, confirmationId]
-      );
-
-      await execute(
-        "INSERT INTO logs (user_id, account_id, type, details) VALUES (?, ?, 'login', JSON_OBJECT('confirmationId', ?, 'action', 'reject'))",
-        [request.user.id, accountId, confirmationId]
-      );
-
-      wsHub.sendToUser(request.user.id, 'login:rejected', { accountId, confirmationId });
-      return { success: true };
-    } catch (error: any) {
-      return reply.code(400).send({ message: error.message });
-    }
-  });
+  }>('/api/steamauth/:accountId/logins/:confirmationId/reject', { preHandler: app.authenticate }, (request, reply) =>
+    respondToSteamConfirmation(request, reply, 'login', false)
+  );
 
   app.get<{ Params: { accountId: string } }>(
     '/api/steamauth/:accountId/queue',

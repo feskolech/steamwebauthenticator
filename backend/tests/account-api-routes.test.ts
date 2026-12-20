@@ -29,7 +29,16 @@ jest.mock('../src/services/steamService', () => {
   const actual = jest.requireActual('../src/services/steamService');
   return {
     ...actual,
-    respondToConfirmationWithSessionRecovery: jest.fn()
+    respondToConfirmation: jest.fn()
+  };
+});
+
+jest.mock('../src/services/steamSessionManager', () => {
+  const actual = jest.requireActual('../src/services/steamSessionManager');
+  return {
+    ...actual,
+    withAccountSession: jest.fn(),
+    getSessionHealth: jest.fn()
   };
 });
 
@@ -45,14 +54,24 @@ import { env } from '../src/config/env';
 import { encryptForUser } from '../src/utils/crypto';
 import { signSessionToken } from '../src/utils/jwt';
 import jwt from 'jsonwebtoken';
-import { respondToConfirmationWithSessionRecovery } from '../src/services/steamService';
+import { respondToConfirmation } from '../src/services/steamService';
+import { getSessionHealth, withAccountSession } from '../src/services/steamSessionManager';
+import { decodeAccountSession, encodeAccountSession } from '../src/utils/accountSession';
 
 const USER_ID = 7;
 const PASSWORD_HASH = '$2a$10$123456789012345678901u4u56DxsYjQbTkM1Y5AcQq5VULh1l9Km';
 const SHARED_SECRET = Buffer.from('steamguard-test-shared-secret').toString('base64');
 const IDENTITY_SECRET = Buffer.from('steamguard-test-identity-secret').toString('base64');
-const respondToConfirmationMock =
-  respondToConfirmationWithSessionRecovery as jest.MockedFunction<typeof respondToConfirmationWithSessionRecovery>;
+const respondToConfirmationMock = respondToConfirmation as jest.MockedFunction<typeof respondToConfirmation>;
+const withAccountSessionMock = withAccountSession as jest.MockedFunction<typeof withAccountSession>;
+const getSessionHealthMock = getSessionHealth as jest.MockedFunction<typeof getSessionHealth>;
+const FIXTURE_MA = {
+  account_name: 'main',
+  shared_secret: SHARED_SECRET,
+  identity_secret: IDENTITY_SECRET,
+  steamid: '76561198000000001'
+};
+let fixtureSession: Record<string, unknown> | null = null;
 
 function sessionCookie(payload: { id: number; email: string; role: 'user' | 'admin' }): string {
   return `sg_token=${signSessionToken(payload)}`;
@@ -136,11 +155,20 @@ describe('account and bot API routes', () => {
     (queryRows as jest.MockedFunction<typeof queryRows>).mockReset();
     (execute as jest.MockedFunction<typeof execute>).mockReset();
     respondToConfirmationMock.mockReset();
+    fixtureSession = null;
+    withAccountSessionMock.mockReset();
+    withAccountSessionMock.mockImplementation(async (_ref, fn) =>
+      fn({ ma: FIXTURE_MA, session: fixtureSession } as never)
+    );
+    getSessionHealthMock.mockReset();
+    getSessionHealthMock.mockResolvedValue({ status: 'ok', canApproveQr: true });
   });
 
   it('lists owned accounts with organization metadata', async () => {
     const queryRowsMock = queryRows as jest.MockedFunction<typeof queryRows>;
-    queryRowsMock.mockResolvedValueOnce([
+    queryRowsMock.mockImplementation((async (sql: string) => {
+      if (sql.includes('FROM users WHERE id')) return [{ id: USER_ID, password_hash: PASSWORD_HASH }];
+      return [
       {
         id: 11,
         alias: 'Main',
@@ -159,7 +187,8 @@ describe('account and bot API routes', () => {
         created_at: new Date('2026-06-21T07:00:00Z'),
         has_recovery_code: 1
       }
-    ] as never);
+      ];
+    }) as never);
 
     const app = await buildApp();
     const response = await app.inject({
@@ -184,6 +213,84 @@ describe('account and bot API routes', () => {
       hasRecoveryCode: true,
       tags: [{ id: 3, name: 'main', createdAt: expect.any(String) }]
     });
+
+    await app.close();
+  });
+
+  it('accounts list includes sessionHealth', async () => {
+    (queryRows as jest.MockedFunction<typeof queryRows>).mockImplementation((async (sql: string) => {
+      if (sql.includes('FROM users WHERE id')) return [{ id: USER_ID, password_hash: PASSWORD_HASH }];
+      if (sql.includes('FROM user_accounts a')) return [accountRow({ has_recovery_code: 0 })];
+      return [];
+    }) as never);
+    getSessionHealthMock.mockResolvedValue({ status: 'attention', reason: 'client_token', canApproveQr: false });
+
+    const app = await buildApp();
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/accounts',
+      headers: { cookie: sessionCookie({ id: USER_ID, email: 'user@example.com', role: 'user' }) }
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(getSessionHealthMock).toHaveBeenCalledWith({ accountId: 11, userId: USER_ID, passwordHash: PASSWORD_HASH });
+    expect(response.json().items[0].sessionHealth).toEqual({
+      status: 'attention',
+      reason: 'client_token',
+      canApproveQr: false
+    });
+
+    await app.close();
+  });
+
+  it('account detail includes sessionHealth', async () => {
+    (queryRows as jest.MockedFunction<typeof queryRows>).mockImplementation((async (sql: string) => {
+      if (sql.includes('FROM users WHERE id')) return [{ id: USER_ID, password_hash: PASSWORD_HASH }];
+      if (sql.includes('FROM user_accounts a')) return [accountRow()];
+      return [];
+    }) as never);
+
+    const app = await buildApp();
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/accounts/11',
+      headers: { cookie: sessionCookie({ id: USER_ID, email: 'user@example.com', role: 'user' }) }
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ id: 11, sessionHealth: { status: 'ok', canApproveQr: true } });
+
+    await app.close();
+  });
+
+  it('qr approve on client token returns QR_NEEDS_MOBILE_TOKEN 409', async () => {
+    (queryRows as jest.MockedFunction<typeof queryRows>).mockImplementation((async (sql: string) => {
+      if (sql.includes('FROM user_accounts a')) return [accountRow()];
+      return [];
+    }) as never);
+    (execute as jest.MockedFunction<typeof execute>).mockResolvedValue({ affectedRows: 1 } as never);
+    // No mobile-audience refresh token: a SteamClient/web session cannot approve QR logins.
+    fixtureSession = { steamid: '76561198000000001', steamLoginSecure: '76561198000000001||web', sessionid: 'sid' };
+
+    const app = await buildApp();
+    const csrf = await csrfContext(app);
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/steamauth/11/qr-login/approve',
+      headers: {
+        cookie: `${sessionCookie({ id: USER_ID, email: 'user@example.com', role: 'user' })}; ${sensitiveCookie()}; ${csrf.csrfCookie}`,
+        'csrf-token': csrf.csrfToken
+      },
+      payload: { qrUrl: 'https://s.team/q/1/123456789' }
+    });
+
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toMatchObject({ code: 'QR_NEEDS_MOBILE_TOKEN' });
+    expect(withAccountSessionMock).toHaveBeenCalledWith(
+      { accountId: 11, userId: USER_ID, passwordHash: PASSWORD_HASH },
+      expect.any(Function),
+      { source: 'web' }
+    );
 
     await app.close();
   });
@@ -395,10 +502,9 @@ describe('account and bot API routes', () => {
     const executeMock = execute as jest.MockedFunction<typeof execute>;
     queryRowsMock
       .mockResolvedValueOnce([accountRow()] as never)
-      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ nonce: 'nonce-123' }] as never);
     executeMock.mockResolvedValue({ affectedRows: 1 } as never);
-    respondToConfirmationMock.mockResolvedValueOnce({ success: true, session: null, refreshed: false });
+    respondToConfirmationMock.mockResolvedValueOnce(true);
 
     const app = await buildApp();
     const csrf = await csrfContext(app);
@@ -430,7 +536,6 @@ describe('account and bot API routes', () => {
     const queryRowsMock = queryRows as jest.MockedFunction<typeof queryRows>;
     queryRowsMock
       .mockResolvedValueOnce([accountRow()] as never)
-      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([] as never);
 
     const app = await buildApp();
@@ -452,24 +557,14 @@ describe('account and bot API routes', () => {
     await app.close();
   });
 
-  it('stores refreshed sessions after user bot API trade confirmation recovery', async () => {
+  it('routes user bot API trade confirmation through withAccountSession without writing sessions itself', async () => {
     const queryRowsMock = queryRows as jest.MockedFunction<typeof queryRows>;
     const executeMock = execute as jest.MockedFunction<typeof execute>;
     queryRowsMock
       .mockResolvedValueOnce([accountRow()] as never)
-      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ nonce: 'nonce-123' }] as never);
     executeMock.mockResolvedValue({ affectedRows: 1 } as never);
-    respondToConfirmationMock.mockResolvedValueOnce({
-      success: true,
-      refreshed: true,
-      session: {
-        steamid: '76561198000000001',
-        steamLoginSecure: '76561198000000001||fresh',
-        sessionid: 'fresh-session',
-        refreshToken: 'fresh-refresh'
-      }
-    });
+    respondToConfirmationMock.mockResolvedValueOnce(true);
 
     const app = await buildApp();
     const csrf = await csrfContext(app);
@@ -484,21 +579,42 @@ describe('account and bot API routes', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(executeMock).toHaveBeenNthCalledWith(
-      1,
-      expect.stringContaining('INSERT INTO account_sessions'),
-      [11, expect.any(String)]
+    expect(withAccountSessionMock).toHaveBeenCalledWith(
+      { accountId: 11, userId: USER_ID, passwordHash: PASSWORD_HASH },
+      expect.any(Function),
+      { source: 'api' }
     );
-    expect(executeMock).toHaveBeenNthCalledWith(
-      2,
-      expect.stringContaining("type = 'steam_session_expired'"),
-      [USER_ID, 11]
+    expect(respondToConfirmationMock).toHaveBeenCalledWith(
+      expect.objectContaining({ ma: FIXTURE_MA, session: null, confirmationId: 'offer-1', nonce: 'nonce-123' })
     );
-    expect(executeMock).toHaveBeenNthCalledWith(
-      3,
-      expect.stringContaining("SET status = 'confirmed'"),
-      [11, 'offer-1']
-    );
+    expect(executeMock).toHaveBeenCalledTimes(1);
+    expect(executeMock).toHaveBeenCalledWith(expect.stringContaining("SET status = 'confirmed'"), [11, 'offer-1']);
+    expect(executeMock).not.toHaveBeenCalledWith(expect.stringContaining('account_sessions'), expect.anything());
+
+    await app.close();
+  });
+
+  it('user bot API maps a revoked session to SESSION_BROKEN 409', async () => {
+    const queryRowsMock = queryRows as jest.MockedFunction<typeof queryRows>;
+    queryRowsMock
+      .mockResolvedValueOnce([accountRow()] as never)
+      .mockResolvedValueOnce([{ nonce: 'nonce-123' }] as never);
+    withAccountSessionMock.mockRejectedValueOnce(Object.assign(new Error('AccessDenied'), { eresult: 15 }));
+
+    const app = await buildApp();
+    const csrf = await csrfContext(app);
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/account/11/confirm/trade/offer-1',
+      headers: {
+        cookie: `${sessionCookie({ id: USER_ID, email: 'user@example.com', role: 'user' })}; ${csrf.csrfCookie}`,
+        'csrf-token': csrf.csrfToken
+      },
+      payload: {}
+    });
+
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toMatchObject({ code: 'SESSION_BROKEN' });
 
     await app.close();
   });
@@ -560,7 +676,8 @@ describe('account and bot API routes', () => {
     const executeMock = execute as jest.MockedFunction<typeof execute>;
     queryRowsMock
       .mockResolvedValueOnce([{ id: USER_ID, password_hash: PASSWORD_HASH }] as never)
-      .mockResolvedValueOnce([accountRow()] as never);
+      .mockResolvedValueOnce([accountRow()] as never)
+      .mockResolvedValueOnce([] as never);
     executeMock.mockResolvedValue({ affectedRows: 1 } as never);
 
     const app = await buildApp();
@@ -600,6 +717,47 @@ describe('account and bot API routes', () => {
 
     await app.close();
   });
+  it('manual session update keeps refresh token when the body omits it', async () => {
+    const queryRowsMock = queryRows as jest.MockedFunction<typeof queryRows>;
+    const executeMock = execute as jest.MockedFunction<typeof execute>;
+    const stored = encodeAccountSession(
+      { steamid: '76561198000000001', steamLoginSecure: 'old', sessionid: 'old', refreshToken: 'stored-refresh' },
+      PASSWORD_HASH,
+      USER_ID
+    );
+    queryRowsMock.mockImplementation((async (sql: string) => {
+      if (sql.includes('FROM users WHERE id')) return [{ id: USER_ID, password_hash: PASSWORD_HASH }];
+      if (sql.includes('FROM user_accounts a')) return [accountRow()];
+      if (sql.includes('FROM account_sessions')) return [{ session_json: stored, version: 4 }];
+      return [];
+    }) as never);
+    executeMock.mockResolvedValue({ affectedRows: 1 } as never);
+
+    const app = await buildApp();
+    const csrf = await csrfContext(app);
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/accounts/11/session',
+      headers: {
+        cookie: `${sessionCookie({ id: USER_ID, email: 'user@example.com', role: 'user' })}; ${sensitiveCookie()}; ${csrf.csrfCookie}`,
+        'csrf-token': csrf.csrfToken
+      },
+      payload: {
+        steamid: '76561198000000001',
+        steamLoginSecure: '76561198000000001||new-token',
+        sessionid: 'new-session'
+      }
+    });
+
+    expect(response.statusCode).toBe(200);
+    const write = executeMock.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO account_sessions'));
+    expect(write).toBeDefined();
+    const saved = decodeAccountSession((write![1] as unknown[])[1] as string, PASSWORD_HASH, USER_ID);
+    expect(saved).toMatchObject({ sessionid: 'new-session', refreshToken: 'stored-refresh', oauthToken: 'new-token' });
+
+    await app.close();
+  });
+
   function reconnectQueryRows() {
     (queryRows as jest.MockedFunction<typeof queryRows>).mockImplementation((async (sql: string) => {
       if (sql.includes('FROM users WHERE id')) return [{ id: USER_ID, password_hash: PASSWORD_HASH }];

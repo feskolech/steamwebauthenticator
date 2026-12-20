@@ -2,15 +2,15 @@ import type { FastifyPluginAsync } from 'fastify';
 import { env } from '../config/env';
 import { execute, queryRows } from '../db/pool';
 import { decryptForUser, encryptForUser } from '../utils/crypto';
-import { decodeAccountSession, encodeAccountSession } from '../utils/accountSession';
 import { parseMaFile } from '../utils/mafile';
+import { ApiError, sendApiError } from '../utils/apiErrors';
 import {
   approveSteamQrLogin,
   generateSteamCode,
   normalizeSteamQrChallengeUrl,
-  respondToConfirmationWithSessionRecovery
+  respondToConfirmation
 } from '../services/steamService';
-import { clearSessionExpiredNotifications } from '../services/sessionNotificationService';
+import { withAccountSession } from '../services/steamSessionManager';
 import { wsHub } from '../services/wsHub';
 
 async function botAuth(request: any, reply: any): Promise<void> {
@@ -41,8 +41,8 @@ const botRoutes: FastifyPluginAsync = async (app) => {
     let qrUrl: string;
     try {
       qrUrl = normalizeSteamQrChallengeUrl(request.body.qrUrl);
-    } catch (error: any) {
-      return reply.code(400).send({ message: error.message });
+    } catch (error) {
+      return sendApiError(request, reply, error);
     }
 
     await execute(
@@ -99,8 +99,8 @@ const botRoutes: FastifyPluginAsync = async (app) => {
       return reply.code(409).send({ message: 'QR request was already used or expired' });
     }
 
-    const accounts = await queryRows<{ id: number; alias: string; encrypted_ma: string }[]>(
-      'SELECT id, alias, encrypted_ma FROM user_accounts WHERE id = ? AND user_id = ? LIMIT 1',
+    const accounts = await queryRows<{ id: number; alias: string }[]>(
+      'SELECT id, alias FROM user_accounts WHERE id = ? AND user_id = ? LIMIT 1',
       [request.body.accountId, user.id]
     );
     const account = accounts[0];
@@ -109,29 +109,12 @@ const botRoutes: FastifyPluginAsync = async (app) => {
     }
 
     try {
-      const ma = parseMaFile(decryptForUser(account.encrypted_ma, user.password_hash, user.id));
-      const sessionRows = await queryRows<{ session_json: string }[]>(
-        'SELECT session_json FROM account_sessions WHERE account_id = ? LIMIT 1',
-        [account.id]
+      const qrChallengeUrl = decryptForUser(pending.encrypted_qr_url, user.password_hash, user.id);
+      const result = await withAccountSession(
+        { accountId: account.id, userId: user.id, passwordHash: user.password_hash },
+        ({ ma, session }) => approveSteamQrLogin({ ma, session, qrChallengeUrl }),
+        { source: 'bot' }
       );
-      const session = sessionRows[0]
-        ? decodeAccountSession(sessionRows[0].session_json, user.password_hash, user.id)
-        : null;
-      const result = await approveSteamQrLogin({
-        ma,
-        session,
-        qrChallengeUrl: decryptForUser(pending.encrypted_qr_url, user.password_hash, user.id)
-      });
-
-      if (result.refreshed && result.session) {
-        await execute(
-          `INSERT INTO account_sessions (account_id, session_json)
-           VALUES (?, ?)
-           ON DUPLICATE KEY UPDATE session_json = VALUES(session_json)`,
-          [account.id, encodeAccountSession(result.session, user.password_hash, user.id)]
-        );
-        await clearSessionExpiredNotifications(user.id, account.id);
-      }
 
       const location = [result.info.location?.city, result.info.location?.state, result.info.location?.geoloc]
         .filter((value): value is string => Boolean(value))
@@ -150,8 +133,8 @@ const botRoutes: FastifyPluginAsync = async (app) => {
         location: location || null,
         language: user.language ?? 'en'
       };
-    } catch (error: any) {
-      return reply.code(400).send({ message: error.message || 'Steam QR login approval failed' });
+    } catch (error) {
+      return sendApiError(request, reply, error);
     }
   });
 
@@ -274,14 +257,16 @@ const botRoutes: FastifyPluginAsync = async (app) => {
         [user.id]
       );
 
-      const items = accounts.map((account) => {
-        const ma = parseMaFile(decryptForUser(account.encrypted_ma, user.password_hash, user.id));
-        return {
-          accountId: account.id,
-          alias: account.alias,
-          code: generateSteamCode(ma.shared_secret)
-        };
-      });
+      const items: Array<{ accountId: number; alias: string; code: string }> = [];
+      for (const account of accounts) {
+        try {
+          const ma = parseMaFile(decryptForUser(account.encrypted_ma, user.password_hash, user.id));
+          items.push({ accountId: account.id, alias: account.alias, code: generateSteamCode(ma.shared_secret) });
+        } catch (error) {
+          // One unreadable account must not hide the others' codes.
+          request.log.warn({ accountId: account.id, err: error }, 'Skipping account in bot code list');
+        }
+      }
 
       return { items };
     }
@@ -333,8 +318,8 @@ const botRoutes: FastifyPluginAsync = async (app) => {
       return reply.code(404).send({ message: 'No linked user for telegram id' });
     }
 
-    const accounts = await queryRows<any[]>(
-      'SELECT id, encrypted_ma FROM user_accounts WHERE id = ? AND user_id = ? LIMIT 1',
+    const accounts = await queryRows<{ id: number }[]>(
+      'SELECT id FROM user_accounts WHERE id = ? AND user_id = ? LIMIT 1',
       [request.body.accountId, user.id]
     );
 
@@ -343,56 +328,45 @@ const botRoutes: FastifyPluginAsync = async (app) => {
       return reply.code(404).send({ message: 'Account not found' });
     }
 
-    const ma = parseMaFile(decryptForUser(account.encrypted_ma, user.password_hash, user.id));
+    try {
+      let nonce = request.body.nonce;
+      if (!nonce) {
+        const cacheRows = await queryRows<{ nonce: string }[]>(
+          'SELECT nonce FROM confirmations_cache WHERE account_id = ? AND confirmation_id = ? LIMIT 1',
+          [account.id, request.body.confirmationId]
+        );
+        nonce = cacheRows[0]?.nonce;
+      }
 
-    const sessionRows = await queryRows<{ session_json: string }[]>(
-      'SELECT session_json FROM account_sessions WHERE account_id = ? LIMIT 1',
-      [request.body.accountId]
-    );
+      if (!nonce) {
+        return reply.code(400).send({ message: 'Nonce missing' });
+      }
 
-    const session = sessionRows[0]
-      ? decodeAccountSession(sessionRows[0].session_json, user.password_hash, user.id)
-      : null;
-
-    let nonce = request.body.nonce;
-    if (!nonce) {
-      const cacheRows = await queryRows<{ nonce: string }[]>(
-        'SELECT nonce FROM confirmations_cache WHERE account_id = ? AND confirmation_id = ? LIMIT 1',
-        [request.body.accountId, request.body.confirmationId]
+      const confirmationNonce = nonce;
+      const success = await withAccountSession(
+        { accountId: account.id, userId: user.id, passwordHash: user.password_hash },
+        ({ ma, session }) =>
+          respondToConfirmation({
+            ma,
+            session,
+            confirmationId: request.body.confirmationId,
+            nonce: confirmationNonce,
+            accept: true
+          }),
+        { source: 'bot' }
       );
-      nonce = cacheRows[0]?.nonce;
-    }
 
-    if (!nonce) {
-      return reply.code(400).send({ message: 'Nonce missing' });
-    }
+      if (!success) {
+        return reply.code(400).send({ message: 'Steam confirmation failed' });
+      }
 
-    const response = await respondToConfirmationWithSessionRecovery({
-      ma,
-      session,
-      confirmationId: request.body.confirmationId,
-      nonce,
-      accept: true
-    });
-
-    if (response.refreshed && response.session) {
       await execute(
-        `INSERT INTO account_sessions (account_id, session_json)
-         VALUES (?, ?)
-         ON DUPLICATE KEY UPDATE session_json = VALUES(session_json)`,
-        [request.body.accountId, encodeAccountSession(response.session, user.password_hash, user.id)]
+        "UPDATE confirmations_cache SET status = 'confirmed', updated_at = UTC_TIMESTAMP() WHERE account_id = ? AND confirmation_id = ?",
+        [account.id, request.body.confirmationId]
       );
-      await clearSessionExpiredNotifications(user.id, request.body.accountId);
+    } catch (error) {
+      return sendApiError(request, reply, error);
     }
-
-    if (!response.success) {
-      return reply.code(400).send({ message: 'Steam confirmation failed' });
-    }
-
-    await execute(
-      "UPDATE confirmations_cache SET status = 'confirmed', updated_at = UTC_TIMESTAMP() WHERE account_id = ? AND confirmation_id = ?",
-      [request.body.accountId, request.body.confirmationId]
-    );
 
     return { success: true, language: user.language ?? 'en' };
   });
@@ -420,11 +394,10 @@ const botRoutes: FastifyPluginAsync = async (app) => {
         confirmation_id: string;
         nonce: string | null;
         kind: string;
-        encrypted_ma: string;
         status: string;
       }[]
     >(
-      `SELECT c.account_id, c.confirmation_id, c.nonce, c.kind, c.status, a.encrypted_ma
+      `SELECT c.account_id, c.confirmation_id, c.nonce, c.kind, c.status
        FROM confirmations_cache c
        JOIN user_accounts a ON a.id = c.account_id
        WHERE c.id = ?
@@ -439,43 +412,52 @@ const botRoutes: FastifyPluginAsync = async (app) => {
     }
 
     if (item.status !== 'pending') {
-      return reply.code(409).send({ message: `Confirmation already ${item.status}` });
+      return reply.code(409).send({ code: 'CONFIRMATION_GONE', message: `Confirmation already ${item.status}` });
     }
-
-    const ma = parseMaFile(decryptForUser(item.encrypted_ma, user.password_hash, user.id));
-
-    const sessionRows = await queryRows<{ session_json: string }[]>(
-      'SELECT session_json FROM account_sessions WHERE account_id = ? LIMIT 1',
-      [item.account_id]
-    );
-    const session = sessionRows[0]
-      ? decodeAccountSession(sessionRows[0].session_json, user.password_hash, user.id)
-      : null;
 
     const nonce = item.nonce;
     if (!nonce) {
       return reply.code(400).send({ message: 'Nonce missing' });
     }
 
-    const response = await respondToConfirmationWithSessionRecovery({
-      ma,
-      session,
-      confirmationId: item.confirmation_id,
-      nonce,
-      accept: request.body.accept
-    });
-
-    if (response.refreshed && response.session) {
-      await execute(
-        `INSERT INTO account_sessions (account_id, session_json)
-         VALUES (?, ?)
-         ON DUPLICATE KEY UPDATE session_json = VALUES(session_json)`,
-        [item.account_id, encodeAccountSession(response.session, user.password_hash, user.id)]
-      );
-      await clearSessionExpiredNotifications(user.id, item.account_id);
+    // Claim the row before contacting Steam so two callbacks can never act on it twice.
+    const claimed = await execute(
+      "UPDATE confirmations_cache SET status = 'processing', updated_at = UTC_TIMESTAMP() WHERE id = ? AND status = 'pending'",
+      [request.body.cacheId]
+    );
+    if (claimed.affectedRows === 0) {
+      return sendApiError(request, reply, new ApiError('CONFIRMATION_GONE'));
     }
 
-    if (!response.success) {
+    const releaseClaim = () =>
+      execute(
+        "UPDATE confirmations_cache SET status = 'pending', updated_at = UTC_TIMESTAMP() WHERE id = ? AND status = 'processing'",
+        [request.body.cacheId]
+      );
+
+    let success: boolean;
+    try {
+      success = await withAccountSession(
+        { accountId: item.account_id, userId: user.id, passwordHash: user.password_hash },
+        ({ ma, session }) =>
+          respondToConfirmation({
+            ma,
+            session,
+            confirmationId: item.confirmation_id,
+            nonce,
+            accept: request.body.accept
+          }),
+        { source: 'bot' }
+      );
+    } catch (error) {
+      await releaseClaim().catch((releaseError) =>
+        request.log.error({ err: releaseError, cacheId: request.body.cacheId }, 'Failed to release confirmation claim')
+      );
+      return sendApiError(request, reply, error);
+    }
+
+    if (!success) {
+      await releaseClaim();
       return reply.code(400).send({ message: 'Steam confirmation failed' });
     }
 

@@ -309,9 +309,10 @@ async function ensureSchemaUpgrades(): Promise<void> {
   }
 
   const confirmationStatusType = await getColumnType('confirmations_cache', 'status');
-  if (confirmationStatusType && !confirmationStatusType.includes("'expired'")) {
+  // 'processing' marks a row claimed by a Telegram inline callback while Steam is contacted.
+  if (confirmationStatusType && !confirmationStatusType.includes("'processing'")) {
     await execute(
-      "ALTER TABLE confirmations_cache MODIFY COLUMN status ENUM('pending', 'confirmed', 'rejected', 'expired') NOT NULL DEFAULT 'pending'"
+      "ALTER TABLE confirmations_cache MODIFY COLUMN status ENUM('pending', 'confirmed', 'rejected', 'expired', 'processing') NOT NULL DEFAULT 'pending'"
     );
   }
 }

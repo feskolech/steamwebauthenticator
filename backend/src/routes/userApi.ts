@@ -1,11 +1,11 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { execute, queryRows } from '../db/pool';
 import { decryptForUser } from '../utils/crypto';
-import { decodeAccountSession, encodeAccountSession } from '../utils/accountSession';
 import { parseMaFile } from '../utils/mafile';
-import { generateSteamCode, respondToConfirmationWithSessionRecovery } from '../services/steamService';
+import { sendApiError } from '../utils/apiErrors';
+import { generateSteamCode, respondToConfirmation } from '../services/steamService';
 import { listAccountTagsByAccountIds } from '../services/accountOrganizationService';
-import { clearSessionExpiredNotifications } from '../services/sessionNotificationService';
+import { withAccountSession } from '../services/steamSessionManager';
 
 async function getAccountForUser(userId: number, accountId: number): Promise<any> {
   const rows = await queryRows<any[]>(
@@ -22,19 +22,6 @@ async function getAccountForUser(userId: number, accountId: number): Promise<any
   }
 
   return rows[0];
-}
-
-async function getSession(accountId: number, passwordHash: string, userId: number): Promise<any | null> {
-  const rows = await queryRows<{ session_json: string }[]>(
-    'SELECT session_json FROM account_sessions WHERE account_id = ? LIMIT 1',
-    [accountId]
-  );
-
-  if (!rows[0]) {
-    return null;
-  }
-
-  return decodeAccountSession(rows[0].session_json, passwordHash, userId);
 }
 
 const userApiRoutes: FastifyPluginAsync = async (app) => {
@@ -101,11 +88,14 @@ const userApiRoutes: FastifyPluginAsync = async (app) => {
       const accountId = Number(request.params.id);
       const confirmationId = request.params.offerid;
 
+      let account: any;
       try {
-        const account = await getAccountForUser(request.user.id, accountId);
-        const ma = parseMaFile(decryptForUser(account.encrypted_ma, account.password_hash, request.user.id));
-        const session = await getSession(accountId, account.password_hash, request.user.id);
+        account = await getAccountForUser(request.user.id, accountId);
+      } catch (error: any) {
+        return reply.code(404).send({ message: error.message });
+      }
 
+      try {
         let nonce = request.body?.nonce;
         if (!nonce) {
           const rows = await queryRows<{ nonce: string }[]>(
@@ -119,25 +109,15 @@ const userApiRoutes: FastifyPluginAsync = async (app) => {
           return reply.code(400).send({ message: 'Missing nonce. Fetch trade queue first.' });
         }
 
-        const response = await respondToConfirmationWithSessionRecovery({
-          ma,
-          session,
-          confirmationId,
-          nonce,
-          accept: true
-        });
+        const confirmationNonce = nonce;
+        const success = await withAccountSession(
+          { accountId, userId: request.user.id, passwordHash: account.password_hash },
+          ({ ma, session }) =>
+            respondToConfirmation({ ma, session, confirmationId, nonce: confirmationNonce, accept: true }),
+          { source: 'api' }
+        );
 
-        if (response.refreshed && response.session) {
-          await execute(
-            `INSERT INTO account_sessions (account_id, session_json)
-             VALUES (?, ?)
-             ON DUPLICATE KEY UPDATE session_json = VALUES(session_json)`,
-            [accountId, encodeAccountSession(response.session, account.password_hash, request.user.id)]
-          );
-          await clearSessionExpiredNotifications(request.user.id, accountId);
-        }
-
-        if (!response.success) {
+        if (!success) {
           return reply.code(400).send({ message: 'Confirmation failed' });
         }
 
@@ -147,8 +127,8 @@ const userApiRoutes: FastifyPluginAsync = async (app) => {
         );
 
         return { success: true };
-      } catch (error: any) {
-        return reply.code(400).send({ message: error.message });
+      } catch (error) {
+        return sendApiError(request, reply, error);
       }
     }
   );
