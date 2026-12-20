@@ -464,4 +464,47 @@ describe('bot API dedicated secret', () => {
     const response = await get(botHeaders());
     expect(response.statusCode).toBe(200);
   });
+
+  it('compares the legacy token timing-safely', async () => {
+    envMut.BOT_API_SECRET = '';
+    const nodeCrypto = require('node:crypto');
+    const spy = jest.spyOn(nodeCrypto, 'timingSafeEqual');
+    try {
+      const wrong = await get({ 'x-telegram-bot-token': 'x'.repeat(env.TELEGRAM_BOT_TOKEN.length) });
+      expect(wrong.statusCode).toBe(401);
+      expect(spy).toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('warns about legacy auth once at startup, not on a request', async () => {
+    const Fastify = require('fastify');
+    const { Writable } = require('node:stream');
+    const botRoutes = require('../src/routes/bot').default;
+    const lines: string[] = [];
+    const stream = new Writable({
+      write(chunk: Buffer, _enc: string, cb: () => void) {
+        lines.push(chunk.toString());
+        cb();
+      }
+    });
+
+    envMut.BOT_API_SECRET = '';
+    const app = Fastify({ logger: { level: 'warn', stream } });
+    await app.register(botRoutes);
+    await app.ready();
+    const legacyWarnings = () => lines.filter((l) => /BOT_API_SECRET is not set/.test(l));
+    expect(legacyWarnings()).toHaveLength(1);
+    expect(lines.join('')).not.toContain(env.TELEGRAM_BOT_TOKEN);
+    await app.close();
+
+    lines.length = 0;
+    envMut.BOT_API_SECRET = SECRET;
+    const secured = Fastify({ logger: { level: 'warn', stream } });
+    await secured.register(botRoutes);
+    await secured.ready();
+    expect(legacyWarnings()).toHaveLength(0);
+    await secured.close();
+  });
 });

@@ -216,12 +216,22 @@ async def close_session() -> None:
     _session = None
 
 
+def warn_if_legacy_auth() -> None:
+    if not BOT_API_SECRET:
+        logging.warning(
+            'BOT_API_SECRET is not set; authenticating to the backend with the legacy '
+            'x-telegram-bot-token header. Set BOT_API_SECRET on both the bot and the backend.'
+        )
+
+
 async def call_backend(method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
     url = f"{BACKEND_URL.rstrip('/')}{path}"
-    headers = {
-        'x-bot-api-secret': BOT_API_SECRET,
-        'x-forwarded-proto': 'https',
-    }
+    headers = {'x-forwarded-proto': 'https'}
+    if BOT_API_SECRET:
+        headers['x-bot-api-secret'] = BOT_API_SECRET
+    else:
+        # Legacy auth for backends without BOT_API_SECRET (see warn_if_legacy_auth).
+        headers['x-telegram-bot-token'] = BOT_TOKEN
 
     async with get_session().request(method, url, json=payload, headers=headers) as response:
         try:
@@ -566,6 +576,7 @@ async def fallback(message: Message) -> None:
 
 
 async def main() -> None:
+    warn_if_legacy_auth()
     if not BOT_ENABLED or bot is None:
         logging.warning('Telegram bot disabled: set a real TELEGRAM_BOT_TOKEN to enable polling')
         while True:

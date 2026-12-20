@@ -14,8 +14,6 @@ import {
 import { withAccountSession } from '../services/steamSessionManager';
 import { wsHub } from '../services/wsHub';
 
-let legacyAuthWarned = false;
-
 function secretsEqual(provided: string, expected: string): boolean {
   const a = Buffer.from(provided);
   const b = Buffer.from(expected);
@@ -37,23 +35,18 @@ async function botAuth(request: any, reply: any): Promise<void> {
     return;
   }
 
-  if (!legacyAuthWarned) {
-    legacyAuthWarned = true;
-    request.log.warn('BOT_API_SECRET is not set; falling back to legacy x-telegram-bot-token auth');
-  }
-
-  const rawToken = request.headers['x-telegram-bot-token'];
-  if (Array.isArray(rawToken)) {
-    return reply.code(401).send({ message: 'Invalid bot token' });
-  }
-
-  const token = rawToken;
-  if (!env.TELEGRAM_BOT_TOKEN || token !== env.TELEGRAM_BOT_TOKEN) {
+  // Legacy mode (warned once at startup): the bot authenticates with the Telegram bot token.
+  const token = request.headers['x-telegram-bot-token'];
+  if (!env.TELEGRAM_BOT_TOKEN || typeof token !== 'string' || !secretsEqual(token, env.TELEGRAM_BOT_TOKEN)) {
     return reply.code(401).send({ message: 'Invalid bot token' });
   }
 }
 
 const botRoutes: FastifyPluginAsync = async (app) => {
+  if (!env.BOT_API_SECRET) {
+    app.log.warn('BOT_API_SECRET is not set; falling back to legacy x-telegram-bot-token auth for the bot API');
+  }
+
   app.post<{
     Body: { telegramUserId: string; qrUrl: string };
   }>('/api/telegram/bot/qr-login/start', { preHandler: botAuth }, async (request, reply) => {

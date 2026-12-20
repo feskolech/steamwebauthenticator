@@ -174,6 +174,45 @@ class BotHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(captured['x-bot-api-secret'], 's3cret')
         self.assertNotIn('x-telegram-bot-token', captured)
 
+    async def test_call_backend_uses_legacy_token_only_without_secret(self):
+        captured = {}
+
+        class FakeResponse:
+            status = 200
+
+            async def json(self, content_type=None):
+                return {}
+
+        class FakeRequest:
+            async def __aenter__(self):
+                return FakeResponse()
+
+            async def __aexit__(self, *exc):
+                return False
+
+        def fake_request(*args, **kwargs):
+            captured.clear()
+            captured.update(kwargs['headers'])
+            return FakeRequest()
+
+        fake_session = SimpleNamespace(request=fake_request)
+        with patch.object(bot_module, 'get_session', return_value=fake_session), patch.object(
+            bot_module, 'BOT_API_SECRET', ''
+        ), patch.object(bot_module, 'BOT_TOKEN', 'legacy-bot-token'):
+            await bot_module.call_backend('GET', '/api/telegram/bot/codes/1')
+
+        self.assertEqual(captured['x-telegram-bot-token'], 'legacy-bot-token')
+        self.assertNotIn('x-bot-api-secret', captured)
+
+    def test_auth_mode_warning_only_without_secret(self):
+        with patch.object(bot_module, 'BOT_API_SECRET', ''), self.assertLogs(level='WARNING') as logs:
+            bot_module.warn_if_legacy_auth()
+        self.assertTrue(any('BOT_API_SECRET' in line for line in logs.output))
+        self.assertFalse(any('legacy-bot-token' in line for line in logs.output))
+
+        with patch.object(bot_module, 'BOT_API_SECRET', 's3cret'), self.assertNoLogs(level='WARNING'):
+            bot_module.warn_if_legacy_auth()
+
     async def test_call_backend_carries_backend_code(self):
         class FakeResponse:
             status = 503
