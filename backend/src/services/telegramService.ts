@@ -14,6 +14,8 @@ type QueueItem = {
 
 const SEND_SPACING_MS = 35;
 const MAX_5XX_RETRIES = 3;
+/** Total attempts per message while Telegram answers 429 (rate limited). */
+const MAX_429_ATTEMPTS = 5;
 const REQUEST_TIMEOUT_MS = 10000;
 
 const queue: QueueItem[] = [];
@@ -43,6 +45,7 @@ function describeError(error: unknown): string {
 
 async function deliver(item: QueueItem): Promise<void> {
   let retries5xx = 0;
+  let rateLimited = 0;
   for (;;) {
     try {
       await axios.post(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, item.payload, {
@@ -53,7 +56,7 @@ async function deliver(item: QueueItem): Promise<void> {
       const e = error as TelegramError;
       const status = e?.response?.status;
 
-      if (status === 429) {
+      if (status === 429 && ++rateLimited < MAX_429_ATTEMPTS) {
         const retryAfter = Number(e.response?.data?.parameters?.retry_after);
         await sleep((Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 1) * 1000);
         continue;
@@ -124,7 +127,17 @@ export async function sendTelegramMessage(
   };
 
   if (options?.delayMs && options.delayMs > 0) {
-    const timer = setTimeout(() => enqueue(build()), options.delayMs);
+    const timer = setTimeout(() => {
+      // Runs outside any caller's try/catch: a throwing text thunk must not become an uncaught exception.
+      try {
+        enqueue(build());
+      } catch (error) {
+        console.error(
+          'Telegram delayed message dropped:',
+          error instanceof Error ? error.message.replace(/bot\d+:[\w-]+/g, 'bot<redacted>') : 'unknown error'
+        );
+      }
+    }, options.delayMs);
     timer.unref?.();
     return;
   }

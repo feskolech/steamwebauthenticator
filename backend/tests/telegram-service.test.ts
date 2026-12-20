@@ -85,4 +85,43 @@ describe('telegram send queue', () => {
     await flushTelegramQueueForTests();
     expect(post).toHaveBeenCalledTimes(2);
   });
+
+  it('gives up on a message after 5 attempts of 429', async () => {
+    const err = jest.spyOn(console, 'error').mockImplementation(() => {});
+    post.mockRejectedValue({ response: { status: 429, data: { parameters: { retry_after: 1 } } } });
+    await sendTelegramMessage(1, 'hi');
+    await drain(30000);
+    expect(post).toHaveBeenCalledTimes(5);
+    expect(err).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(err.mock.calls)).not.toContain('SECRET_TOKEN');
+
+    // The queue keeps working for the next message.
+    post.mockReset();
+    post.mockResolvedValue({});
+    await sendTelegramMessage(1, 'next');
+    await drain(200);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('a throwing delayed thunk is logged and does not crash the timer', async () => {
+    const err = jest.spyOn(console, 'error').mockImplementation(() => {});
+    post.mockResolvedValue({});
+    await sendTelegramMessage(
+      1,
+      () => {
+        throw new Error('copy failed');
+      },
+      { delayMs: 1000 }
+    );
+    await expect(jest.advanceTimersByTimeAsync(1500)).resolves.not.toThrow();
+    expect(post).not.toHaveBeenCalled();
+    expect(err).toHaveBeenCalledTimes(1);
+    const logged = JSON.stringify(err.mock.calls);
+    expect(logged).toContain('copy failed');
+    expect(logged).not.toContain('SECRET_TOKEN');
+
+    await sendTelegramMessage(1, 'after');
+    await drain(200);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
 });
