@@ -11,10 +11,11 @@ jest.mock('steam-session', () => {
     startWithCredentials = jest.fn(async (...args: any[]) => FakeLoginSession.behavior.startWithCredentials(this, ...args));
     submitSteamGuardCode = jest.fn(async (...args: any[]) => FakeLoginSession.behavior.submitSteamGuardCode?.(this, ...args));
     startWithQR = jest.fn(async () => FakeLoginSession.behavior.startWithQR(this));
-    getWebCookies = jest.fn(async () => [
-      'steamLoginSecure=76561198000000001%7C%7Cweb-token; Path=/',
-      'sessionid=sid123; Path=/'
-    ]);
+    getWebCookies = jest.fn(async () =>
+      FakeLoginSession.behavior.getWebCookies
+        ? FakeLoginSession.behavior.getWebCookies(this)
+        : ['steamLoginSecure=76561198000000001%7C%7Cweb-token; Path=/', 'sessionid=sid123; Path=/']
+    );
     cancelLoginAttempt = jest.fn();
     constructor(platform: number) {
       super();
@@ -55,6 +56,7 @@ jest.mock('../src/services/steamService', () => ({
 
 import SteamTotp from 'steam-totp';
 import { respondToConfirmation } from '../src/services/steamService';
+import { classifySteamError } from '../src/services/sessionHealth';
 import { loginMobile, loginMobileWithoutPassword } from '../src/services/steamMobileLogin';
 import { finishSteamEnrollment, startSteamEnrollment } from '../src/services/steamEnrollmentService';
 
@@ -212,6 +214,38 @@ describe('loginMobileWithoutPassword', () => {
       accept: true
     });
     expect(session).toMatchObject({ oauthToken: 'mobile-access', refreshToken: 'mobile-refresh', sessionid: 'sid123' });
+  });
+});
+
+describe('web cookie timeout', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('a hung getWebCookies rejects after 20 s with a transient Steam timeout', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    FakeLoginSession.behavior.startWithQR = (self: any) => {
+      self._startSessionResponse = { clientId: '1', version: 1 };
+      return { actionRequired: true };
+    };
+    FakeLoginSession.behavior.getWebCookies = () => new Promise(() => undefined);
+    (respondToConfirmation as jest.Mock).mockImplementation(async () => {
+      authenticateSoon(FakeLoginSession.instances[0]);
+      return true;
+    });
+    const settled = loginMobileWithoutPassword({
+      ma: { account_name: 'main', shared_secret: 's', identity_secret: 'i' },
+      session: { steamid: '76561198000000001', oauthToken: 'web' }
+    }).then(
+      () => new Error('expected a timeout'),
+      (error: unknown) => error as Error
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    await jest.advanceTimersByTimeAsync(20_000);
+    const error = await settled;
+    expect(error.message).toBe('Steam request timed out');
+    expect(classifySteamError(error)).toBe('transient');
   });
 });
 

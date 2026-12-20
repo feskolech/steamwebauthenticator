@@ -1,5 +1,6 @@
 import SteamTotp from 'steam-totp';
 import type { MaFile, SteamSessionState } from '../utils/mafile';
+import { withSteamTimeout } from '../utils/steamTimeout';
 import { parseCookieValue, respondToConfirmation } from './steamService';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { LoginSession } = require('steam-session');
@@ -110,7 +111,7 @@ function steamIdFromToken(token: string | null | undefined): string | undefined 
 }
 
 async function sessionStateFrom(loginSession: any): Promise<SteamSessionState> {
-  const cookies: string[] = await loginSession.getWebCookies();
+  const cookies: string[] = await withSteamTimeout<string[]>(loginSession.getWebCookies());
   const steamLoginSecure = parseCookieValue(cookies, 'steamLoginSecure');
   const sessionid = parseCookieValue(cookies, 'sessionid');
   if (!steamLoginSecure || !sessionid) {

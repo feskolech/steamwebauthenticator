@@ -1,5 +1,8 @@
 const created: Array<{ platform: number; inst: any }> = [];
 let renewMode: 'true' | 'false' | 'throw' = 'true';
+/** Method names whose promise never settles (simulates a hung Steam request). */
+const hanging = new Set<string>();
+const never = () => new Promise<never>(() => undefined);
 
 jest.mock('steam-session', () => {
   class LoginSession {
@@ -7,6 +10,7 @@ jest.mock('steam-session', () => {
     accessToken?: string;
     steamID = { getSteamID64: () => '76561198000000000' };
     renewRefreshToken = jest.fn(async () => {
+      if (hanging.has('renewRefreshToken')) return never();
       if (renewMode === 'throw') {
         throw new Error('renew boom');
       }
@@ -16,12 +20,16 @@ jest.mock('steam-session', () => {
       return renewMode === 'true';
     });
     refreshAccessToken = jest.fn(async () => {
+      if (hanging.has('refreshAccessToken')) return never();
       this.accessToken = 'MOBILE.ACCESS.TOKEN';
     });
-    getWebCookies = jest.fn(async () => [
-      'steamLoginSecure=76561198000000000%7C%7Ccookie.token.x; Path=/',
-      'sessionid=abc123; Path=/'
-    ]);
+    getWebCookies = jest.fn(async () => {
+      if (hanging.has('getWebCookies')) return never();
+      return [
+        'steamLoginSecure=76561198000000000%7C%7Ccookie.token.x; Path=/',
+        'sessionid=abc123; Path=/'
+      ];
+    });
     constructor(public platform: number) {
       created.push({ platform, inst: this });
     }
@@ -29,6 +37,7 @@ jest.mock('steam-session', () => {
   return { LoginSession, LoginApprover: class {} };
 });
 
+import { classifySteamError } from '../src/services/sessionHealth';
 import {
   canApproveQr,
   platformForToken,
@@ -52,6 +61,7 @@ const ma = { shared_secret: 's', identity_secret: 'i', steamid: '765611980000000
 beforeEach(() => {
   created.length = 0;
   renewMode = 'true';
+  hanging.clear();
   jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 });
 
@@ -120,6 +130,46 @@ describe('refreshSteamSession', () => {
     expect(created[0].platform).toBe(3);
     expect(created[0].inst.refreshAccessToken).toHaveBeenCalled();
     expect(result.oauthToken).toBe('MOBILE.ACCESS.TOKEN');
+  });
+});
+
+describe('refreshSteamSession timeouts', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  async function expectTimesOut(promise: Promise<unknown>): Promise<void> {
+    const settled = promise.then(
+      () => { throw new Error('expected a timeout'); },
+      (error: unknown) => error
+    );
+    await jest.advanceTimersByTimeAsync(19_999);
+    let done = false;
+    void settled.then(() => { done = true; });
+    await Promise.resolve();
+    expect(done).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    const error = await settled;
+    expect((error as Error).message).toBe('Steam request timed out');
+    expect(classifySteamError(error)).toBe('transient');
+  }
+
+  it.each(['refreshAccessToken', 'getWebCookies'])('a hung %s rejects after 20 s as transient', async (method) => {
+    jest.useFakeTimers();
+    hanging.add(method);
+    const refreshToken = jwt({ aud: MOBILE_AUD, exp: NOW + 200 * DAY });
+    await expectTimesOut(refreshSteamSession(ma, { refreshToken }, { now: NOW }));
+  });
+
+  it('a hung renewRefreshToken times out and the refresh still completes', async () => {
+    jest.useFakeTimers();
+    hanging.add('renewRefreshToken');
+    const refreshToken = jwt({ aud: CLIENT_AUD, exp: NOW + 10 * DAY });
+    const pending = refreshSteamSession(ma, { refreshToken }, { now: NOW });
+    await jest.advanceTimersByTimeAsync(20_000);
+    const result = await pending;
+    expect(result.renewFailedAt).toBe(NOW);
+    expect(result.steamLoginSecure).toBeTruthy();
   });
 });
 

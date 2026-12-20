@@ -3,6 +3,7 @@ import axios from 'axios';
 import SteamTotp from 'steam-totp';
 import type { MaFile, SteamSessionState } from '../utils/mafile';
 import { qrApprovalError } from '../utils/apiErrors';
+import { withSteamTimeout } from '../utils/steamTimeout';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { LoginApprover, LoginSession } = require('steam-session');
 
@@ -559,7 +560,7 @@ export async function refreshSteamSession(
   if (renewDue(refreshToken, session, now)) {
     renewCheckedAt = now;
     try {
-      const renewed = await loginSession.renewRefreshToken();
+      const renewed = await withSteamTimeout<boolean>(loginSession.renewRefreshToken());
       if (renewed) {
         renewFailedAt = undefined;
       }
@@ -574,10 +575,10 @@ export async function refreshSteamSession(
 
   if (platform === 'MobileApp') {
     // Mobile access tokens carry the `mobile` audience required for QR approval.
-    await loginSession.refreshAccessToken();
+    await withSteamTimeout<void>(loginSession.refreshAccessToken());
   }
 
-  const cookies = await loginSession.getWebCookies();
+  const cookies: string[] = await withSteamTimeout<string[]>(loginSession.getWebCookies());
   const steamid =
     loginSession.steamID?.getSteamID64?.() ?? resolveSteamId(ma, session);
   const steamLoginSecure = parseCookieValue(cookies, 'steamLoginSecure') ?? session?.steamLoginSecure;
