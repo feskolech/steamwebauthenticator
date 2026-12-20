@@ -43,6 +43,15 @@ describe('toApiError', () => {
     ['transient Steam failure', steamError('Steam request failed: 502', undefined), 'STEAM_UNAVAILABLE', 502],
     ['Steam network error', Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }), 'STEAM_UNAVAILABLE', 502],
     ['Steam eresult failure', steamError('Fail', 2), 'STEAM_UNAVAILABLE', 502],
+    [
+      'steam-session WebAPI 503',
+      Object.assign(new Error('WebAPI error 503'), { code: 503 }),
+      'STEAM_UNAVAILABLE',
+      502
+    ],
+    ['steam-session WebAPI message only', new Error('WebAPI error 500'), 'STEAM_UNAVAILABLE', 502],
+    ['numeric HTTP code >= 500', Object.assign(new Error('Bad gateway'), { code: 502 }), 'STEAM_UNAVAILABLE', 502],
+    ['numeric code < 500 is not a Steam outage', Object.assign(new Error('Nope'), { code: 404 }), 'INTERNAL', 500],
     ['revoked refresh token', steamError('AccessDenied', 15), 'SESSION_BROKEN', 409],
     [
       'no refresh token',

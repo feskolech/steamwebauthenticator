@@ -75,7 +75,7 @@ function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err ?? '');
 }
 
-/** True for failures that come from talking to Steam (steam-session eresult, HTTP client, network, Steam-worded). */
+/** True for failures that come from talking to Steam (steam-session eresult/WebAPI status, HTTP client, network, Steam-worded). */
 function isSteamError(err: unknown): boolean {
   if (!err || typeof err !== 'object') {
     return false;
@@ -87,7 +87,11 @@ function isSteamError(err: unknown): boolean {
   if (typeof e.code === 'string' && NETWORK_CODES.has(e.code)) {
     return true;
   }
-  return /steam/i.test(messageOf(err));
+  // steam-session's WebApiTransport throws `WebAPI error <status>` with the HTTP status as a numeric code.
+  if (typeof e.code === 'number' && e.code >= 500) {
+    return true;
+  }
+  return /steam|^WebAPI error \d+/i.test(messageOf(err));
 }
 
 /** Wrap errors raised by the QR approver calls: an unknown/expired QR challenge becomes QR_EXPIRED. */
