@@ -170,7 +170,17 @@ def error_text(lang: str | None, key: str, err: Exception) -> str:
     return tr(lang, key, error=esc(short(str(err))))
 
 
+def log_handler_error(context: str, err: Exception) -> None:
+    # Context is a text key only; never log tokens, secrets or request headers.
+    status = getattr(err, 'status', None)
+    code = getattr(err, 'code', None)
+    logging.exception(
+        'Bot handler failed (%s, status=%s, code=%s)', context, status, code, exc_info=err
+    )
+
+
 async def reply_error(message: Message, lang: str | None, key: str, err: Exception) -> None:
+    log_handler_error(key, err)
     await message.answer(error_text(lang, key, err), parse_mode='HTML')
 
 
@@ -184,6 +194,7 @@ async def clear_markup(callback: CallbackQuery) -> None:
 
 
 async def callback_failure(callback: CallbackQuery, lang: str | None, key: str, err: Exception) -> None:
+    log_handler_error(key, err)
     if callback.message is not None:
         await callback.message.answer(error_text(lang, key, err), parse_mode='HTML')
 

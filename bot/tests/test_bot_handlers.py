@@ -213,6 +213,31 @@ class BotHandlerTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(bot_module, 'BOT_API_SECRET', 's3cret'), self.assertNoLogs(level='WARNING'):
             bot_module.warn_if_legacy_auth()
 
+    async def test_reply_error_logs_exception_without_tokens(self):
+        message = FakeMessage()
+        err = bot_module.BackendError('Steam is temporarily unavailable.', 502, 'STEAM_UNAVAILABLE')
+        with patch.object(bot_module, 'BOT_TOKEN', '123:tok-secret'), patch.object(
+            bot_module, 'BOT_API_SECRET', 'api-secret'
+        ), self.assertLogs(level='ERROR') as logs:
+            await bot_module.reply_error(message, 'en', 'confirm_failed', err)
+
+        joined = '\n'.join(logs.output)
+        self.assertIn('confirm_failed', joined)
+        self.assertIn('BackendError: Steam is temporarily unavailable.', joined)
+        self.assertNotIn('tok-secret', joined)
+        self.assertNotIn('api-secret', joined)
+        self.assertEqual(len(message.answers), 1)
+
+    async def test_callback_failure_logs_exception(self):
+        callback = FakeCallback()
+        with self.assertLogs(level='ERROR') as logs:
+            await bot_module.callback_failure(callback, 'en', 'qr_failed', RuntimeError('boom'))
+
+        joined = '\n'.join(logs.output)
+        self.assertIn('qr_failed', joined)
+        self.assertIn('boom', joined)
+        self.assertEqual(len(callback.message.answers), 1)
+
     async def test_call_backend_carries_backend_code(self):
         class FakeResponse:
             status = 503
