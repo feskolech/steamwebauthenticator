@@ -359,6 +359,29 @@ describe('telegram bot internal API routes', () => {
     await app.close();
   });
 
+  it('respond still answers 400 when Steam declines and releasing the claim fails', async () => {
+    respondQueryRows();
+    executeMock.mockImplementation((async (sql: string) => {
+      if (sql.includes("SET status = 'pending'")) throw new Error('db down');
+      return { affectedRows: 1 };
+    }) as never);
+    respondMock.mockResolvedValueOnce(false);
+
+    const app = await buildApp();
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/telegram/bot/respond',
+      headers: botHeaders(),
+      payload: { telegramUserId: '12345', cacheId: 44, accept: true }
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toMatchObject({ message: 'Steam confirmation failed' });
+    expect(executeMock).toHaveBeenCalledWith(expect.stringContaining("SET status = 'pending'"), [44]);
+
+    await app.close();
+  });
+
   it('codes skips broken account and still returns the other codes', async () => {
     queryRowsMock
       .mockResolvedValueOnce([{ id: USER_ID, password_hash: PASSWORD_HASH }] as never)

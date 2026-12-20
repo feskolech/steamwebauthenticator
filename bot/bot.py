@@ -74,6 +74,8 @@ TEXT = {
         'unknown_command': 'Unknown command. Use /accounts, /codes, /confirm, /qr or /add=<code>.',
         'not_linked': 'Telegram is not linked. Open Settings on the site and use /add=&lt;code&gt;.',
         'backend_unavailable': 'SteamGuard server is unavailable, try again later.',
+        'steam_unavailable': 'Steam is temporarily unavailable, try again later.',
+        'session_busy': 'This account is busy, try again in a few seconds.',
     },
     'ru': {
         'login_approved': 'Вход подтверждён. Вернитесь в SteamGuard Web и дождитесь автологина.',
@@ -118,6 +120,8 @@ TEXT = {
         'unknown_command': 'Неизвестная команда. Используйте /accounts, /codes, /confirm, /qr или /add=<code>.',
         'not_linked': 'Telegram не привязан. Откройте Настройки на сайте и используйте /add=&lt;код&gt;.',
         'backend_unavailable': 'Сервер SteamGuard недоступен, попробуйте позже.',
+        'steam_unavailable': 'Steam временно недоступен, попробуйте позже.',
+        'session_busy': 'Аккаунт сейчас занят, повторите через пару секунд.',
     },
 }
 
@@ -132,9 +136,10 @@ def tr(lang: str | None, key: str, **kwargs: Any) -> str:
 
 
 class BackendError(RuntimeError):
-    def __init__(self, message: str, status: int | None = None) -> None:
+    def __init__(self, message: str, status: int | None = None, code: str | None = None) -> None:
         super().__init__(message)
         self.status = status
+        self.code = code  # typed backend error code (ApiErrorCode), when the body carried one
 
 
 _session: aiohttp.ClientSession | None = None
@@ -156,6 +161,10 @@ def error_text(lang: str | None, key: str, err: Exception) -> str:
         return tr(lang, 'not_linked')
     if isinstance(err, aiohttp.ClientError) or isinstance(err, asyncio.TimeoutError):
         return tr(lang, 'backend_unavailable')
+    if isinstance(err, BackendError) and err.code == 'STEAM_UNAVAILABLE':
+        return tr(lang, 'steam_unavailable')
+    if isinstance(err, BackendError) and err.code == 'SESSION_BUSY':
+        return tr(lang, 'session_busy')
     if isinstance(err, BackendError) and (status is None or status >= 500):
         return tr(lang, 'backend_unavailable')
     return tr(lang, key, error=esc(short(str(err))))
@@ -222,7 +231,12 @@ async def call_backend(method: str, path: str, payload: dict[str, Any] | None = 
             raise BackendError(f'HTTP {response.status}', response.status) from None
         if response.status >= 400:
             message = data.get('message') if isinstance(data, dict) else str(data)
-            raise BackendError(message or f'HTTP {response.status}', response.status)
+            code = data.get('code') if isinstance(data, dict) else None
+            raise BackendError(
+                message or f'HTTP {response.status}',
+                response.status,
+                code if isinstance(code, str) else None,
+            )
         return data
 
 

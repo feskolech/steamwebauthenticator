@@ -29,7 +29,8 @@ jest.mock('../src/services/steamService', () => {
   const actual = jest.requireActual('../src/services/steamService');
   return {
     ...actual,
-    respondToConfirmation: jest.fn()
+    respondToConfirmation: jest.fn(),
+    listConfirmations: jest.fn()
   };
 });
 
@@ -54,7 +55,7 @@ import { env } from '../src/config/env';
 import { encryptForUser } from '../src/utils/crypto';
 import { signSessionToken } from '../src/utils/jwt';
 import jwt from 'jsonwebtoken';
-import { respondToConfirmation } from '../src/services/steamService';
+import { listConfirmations, respondToConfirmation } from '../src/services/steamService';
 import { getSessionHealth, withAccountSession } from '../src/services/steamSessionManager';
 import { decodeAccountSession, encodeAccountSession } from '../src/utils/accountSession';
 
@@ -754,6 +755,41 @@ describe('account and bot API routes', () => {
     expect(write).toBeDefined();
     const saved = decodeAccountSession((write![1] as unknown[])[1] as string, PASSWORD_HASH, USER_ID);
     expect(saved).toMatchObject({ sessionid: 'new-session', refreshToken: 'stored-refresh', oauthToken: 'new-token' });
+
+    await app.close();
+  });
+
+  it('trade list refresh leaves claimed (processing) rows alone and sweeps stale claims', async () => {
+    (queryRows as jest.MockedFunction<typeof queryRows>).mockImplementation((async (sql: string) => {
+      if (sql.includes('FROM user_accounts a')) return [accountRow({ telegram_user_id: null })];
+      return [];
+    }) as never);
+    const executeMock = execute as jest.MockedFunction<typeof execute>;
+    executeMock.mockResolvedValue({ affectedRows: 0, insertId: 0 } as never);
+    (listConfirmations as jest.Mock).mockResolvedValueOnce([
+      { id: 'c1', nonce: 'n1', type: 'trade', creatorId: '1', headline: 'Trade', summary: 'Item' }
+    ]);
+
+    const app = await buildApp();
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/steamauth/11/trades',
+      headers: { cookie: sessionCookie({ id: USER_ID, email: 'user@example.com', role: 'user' }) }
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(executeMock).toHaveBeenCalledWith(
+      expect.stringMatching(/SET nonce = \?, headline = \?, summary = \?[\s\S]*AND status <> 'processing'/),
+      ['n1', 'Trade', 'Item', 11, 'c1']
+    );
+    expect(executeMock).toHaveBeenCalledWith(
+      expect.stringMatching(/SET status = 'pending'[\s\S]*status = 'processing'[\s\S]*confirmation_id IN/),
+      [11, 'trade', 2, 'c1']
+    );
+    expect(executeMock).toHaveBeenCalledWith(
+      expect.stringMatching(/SET status = 'expired'[\s\S]*status = 'processing'[\s\S]*confirmation_id NOT IN/),
+      [11, 'trade', 2, 'c1']
+    );
 
     await app.close();
   });

@@ -20,6 +20,18 @@ describe('toApiError', () => {
       'STEAM_RATE_LIMITED',
       429
     ],
+    [
+      'invalid generated guard code',
+      Object.assign(new Error('Steam rejected the generated Steam Guard code'), { code: 'STEAM_GUARD_INVALID' }),
+      'STEAM_GUARD_INVALID',
+      400
+    ],
+    [
+      'unsupported guard type',
+      Object.assign(new Error('Email Steam Guard is not supported'), { code: 'STEAM_GUARD_UNSUPPORTED' }),
+      'STEAM_GUARD_UNSUPPORTED',
+      400
+    ],
     ['account lock busy', new SessionBusyError(11), 'SESSION_BUSY', 503],
     ['invalid QR', new Error('The QR code is not a valid Steam login challenge.'), 'QR_INVALID', 400],
     [
@@ -47,6 +59,13 @@ describe('toApiError', () => {
     expect(result).toBeInstanceOf(ApiError);
     expect(result.code).toBe(code);
     expect(result.status).toBe(status);
+  });
+
+  it('keeps the message of coded Steam login errors', () => {
+    const err = Object.assign(new Error('Email Steam Guard is not supported'), { code: 'STEAM_GUARD_UNSUPPORTED' });
+    expect(toApiError(err).message).toBe('Email Steam Guard is not supported');
+    const guard = Object.assign(new Error('Steam rejected the generated Steam Guard code'), { code: 'STEAM_GUARD_INVALID' });
+    expect(toApiError(guard).message).toBe('Steam rejected the generated Steam Guard code');
   });
 
   it('does not expose internal error messages', () => {
@@ -96,5 +115,36 @@ describe('sendApiError', () => {
     expect(reply.code).toHaveBeenCalledWith(400);
     expect(request.log.warn).toHaveBeenCalledWith(expect.objectContaining({ code: 'QR_INVALID' }), expect.any(String));
     expect(request.log.error).not.toHaveBeenCalled();
+  });
+
+  it('never logs axios config/request/response secrets', () => {
+    const request = fakeRequest();
+    const reply = fakeReply();
+    const axiosError = Object.assign(new Error('Request failed with status code 502'), {
+      name: 'AxiosError',
+      isAxiosError: true,
+      code: 'ERR_BAD_RESPONSE',
+      config: {
+        url: 'https://steamcommunity.com/mobileconf/getlist',
+        headers: { Cookie: 'steamLoginSecure=SECRET_COOKIE_VALUE; sessionid=abc' },
+        params: { access_token: 'TOKEN_SECRET_VALUE', k: 'CONF_KEY_SECRET' }
+      },
+      request: { _header: 'Cookie: steamLoginSecure=SECRET_COOKIE_VALUE' },
+      response: { status: 502, headers: { 'set-cookie': 'SECRET_COOKIE_VALUE' }, config: { params: { access_token: 'TOKEN_SECRET_VALUE' } } }
+    });
+
+    sendApiError(request, reply, axiosError);
+
+    expect(reply.code).toHaveBeenCalledWith(502);
+    expect(request.log.error).toHaveBeenCalledTimes(1);
+    const [payload] = request.log.error.mock.calls[0];
+    expect(payload).toEqual({
+      code: 'STEAM_UNAVAILABLE',
+      err: { name: 'AxiosError', message: 'Request failed with status code 502', code: 'ERR_BAD_RESPONSE', status: 502 }
+    });
+    const logged = JSON.stringify(payload);
+    expect(logged).not.toContain('SECRET_COOKIE_VALUE');
+    expect(logged).not.toContain('TOKEN_SECRET_VALUE');
+    expect(logged).not.toContain('CONF_KEY_SECRET');
   });
 });

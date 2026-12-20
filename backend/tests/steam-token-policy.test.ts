@@ -125,11 +125,11 @@ describe('refreshSteamSession', () => {
 
 describe('sessionNeedsRefresh', () => {
   const refreshToken = jwt({ aud: MOBILE_AUD, exp: NOW + 200 * DAY });
-  const base = (accessExp: number): SteamSessionState => ({
+  const base = (accessExp: number, aud: string[] = ['web', 'mobile']): SteamSessionState => ({
     refreshToken,
     steamLoginSecure: '76561198000000000||cookie',
     sessionid: 'abc',
-    oauthToken: jwt({ aud: ['web:community'], exp: accessExp })
+    oauthToken: jwt({ aud, exp: accessExp })
   });
 
   it('true when access token expires in 200s', () => {
@@ -137,6 +137,17 @@ describe('sessionNeedsRefresh', () => {
   });
   it('false when access token expires in 900s', () => {
     expect(sessionNeedsRefresh(ma, base(NOW + 900), NOW)).toBe(false);
+  });
+  it('true for a mobile refresh token whose stored access token lacks the mobile audience', () => {
+    expect(sessionNeedsRefresh(ma, base(NOW + 900, ['web:community']), NOW)).toBe(true);
+  });
+  it('true for a mobile refresh token with no stored oauthToken (cookie-only access token)', () => {
+    const { oauthToken: _omit, ...noOauth } = base(NOW + 900);
+    expect(sessionNeedsRefresh(ma, noOauth, NOW)).toBe(true);
+  });
+  it('false for a client refresh token with a non-mobile access token', () => {
+    const session = { ...base(NOW + 900, ['web:community']), refreshToken: jwt({ aud: CLIENT_AUD, exp: NOW + 200 * DAY }) };
+    expect(sessionNeedsRefresh(ma, session, NOW)).toBe(false);
   });
 });
 

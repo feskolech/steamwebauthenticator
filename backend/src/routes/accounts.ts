@@ -21,7 +21,7 @@ import {
 import type { SessionHealth } from '../services/sessionHealth';
 import { forceSaveSession, loadSession, type AccountRef } from '../services/sessionStore';
 import { withAccountLock } from '../utils/accountLock';
-import { sendApiError } from '../utils/apiErrors';
+import { sanitizeErrorForLog, sendApiError } from '../utils/apiErrors';
 
 type AccountRow = {
   id: number;
@@ -99,7 +99,7 @@ async function sessionHealthOrFallback(request: FastifyRequest, ref: AccountRef)
   try {
     return await getSessionHealth(ref);
   } catch (error) {
-    request.log.warn({ accountId: ref.accountId, err: error }, 'Failed to load session health');
+    request.log.warn({ accountId: ref.accountId, err: sanitizeErrorForLog(error) }, 'Failed to load session health');
     return { status: 'attention', canApproveQr: false };
   }
 }

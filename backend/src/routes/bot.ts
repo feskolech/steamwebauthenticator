@@ -3,7 +3,7 @@ import { env } from '../config/env';
 import { execute, queryRows } from '../db/pool';
 import { decryptForUser, encryptForUser } from '../utils/crypto';
 import { parseMaFile } from '../utils/mafile';
-import { ApiError, sendApiError } from '../utils/apiErrors';
+import { ApiError, sanitizeErrorForLog, sendApiError } from '../utils/apiErrors';
 import {
   approveSteamQrLogin,
   generateSteamCode,
@@ -264,7 +264,10 @@ const botRoutes: FastifyPluginAsync = async (app) => {
           items.push({ accountId: account.id, alias: account.alias, code: generateSteamCode(ma.shared_secret) });
         } catch (error) {
           // One unreadable account must not hide the others' codes.
-          request.log.warn({ accountId: account.id, err: error }, 'Skipping account in bot code list');
+          request.log.warn(
+            { accountId: account.id, err: sanitizeErrorForLog(error) },
+            'Skipping account in bot code list'
+          );
         }
       }
 
@@ -429,11 +432,20 @@ const botRoutes: FastifyPluginAsync = async (app) => {
       return sendApiError(request, reply, new ApiError('CONFIRMATION_GONE'));
     }
 
-    const releaseClaim = () =>
-      execute(
-        "UPDATE confirmations_cache SET status = 'pending', updated_at = UTC_TIMESTAMP() WHERE id = ? AND status = 'processing'",
-        [request.body.cacheId]
-      );
+    // Best effort: a failed release must not mask the original outcome (the stale sweep recovers the row).
+    const releaseClaim = async () => {
+      try {
+        await execute(
+          "UPDATE confirmations_cache SET status = 'pending', updated_at = UTC_TIMESTAMP() WHERE id = ? AND status = 'processing'",
+          [request.body.cacheId]
+        );
+      } catch (releaseError) {
+        request.log.error(
+          { err: sanitizeErrorForLog(releaseError), cacheId: request.body.cacheId },
+          'Failed to release confirmation claim'
+        );
+      }
+    };
 
     let success: boolean;
     try {
@@ -450,9 +462,7 @@ const botRoutes: FastifyPluginAsync = async (app) => {
         { source: 'bot' }
       );
     } catch (error) {
-      await releaseClaim().catch((releaseError) =>
-        request.log.error({ err: releaseError, cacheId: request.body.cacheId }, 'Failed to release confirmation claim')
-      );
+      await releaseClaim();
       return sendApiError(request, reply, error);
     }
 

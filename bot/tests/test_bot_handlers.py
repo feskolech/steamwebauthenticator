@@ -128,6 +128,46 @@ class BotHandlerTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(message.answers[0]['text'], bot_module.tr('en', 'backend_unavailable'))
 
+    async def test_backend_code_maps_to_specific_text(self):
+        cases = (
+            (bot_module.BackendError('Steam is temporarily unavailable.', 502, 'STEAM_UNAVAILABLE'), 'steam_unavailable'),
+            (bot_module.BackendError('Account busy', 503, 'SESSION_BUSY'), 'session_busy'),
+            (bot_module.BackendError('Unexpected server error.', 500, 'INTERNAL'), 'backend_unavailable'),
+            (bot_module.BackendError('HTTP 502', 502), 'backend_unavailable'),
+        )
+        for lang in ('en', 'ru'):
+            for err, key in cases:
+                message = FakeMessage('/accounts')
+                with patch.object(bot_module, 'get_user_language', AsyncMock(return_value=lang)), patch.object(
+                    bot_module, 'call_backend', AsyncMock(side_effect=err)
+                ):
+                    await bot_module.accounts(message)
+
+                self.assertEqual(message.answers[0]['text'], bot_module.tr(lang, key))
+
+    async def test_call_backend_carries_backend_code(self):
+        class FakeResponse:
+            status = 503
+
+            async def json(self, content_type=None):
+                return {'code': 'SESSION_BUSY', 'message': 'This account is busy.'}
+
+        class FakeRequest:
+            async def __aenter__(self):
+                return FakeResponse()
+
+            async def __aexit__(self, *exc):
+                return False
+
+        fake_session = SimpleNamespace(request=lambda *args, **kwargs: FakeRequest())
+        with patch.object(bot_module, 'get_session', return_value=fake_session):
+            with self.assertRaises(bot_module.BackendError) as ctx:
+                await bot_module.call_backend('GET', '/api/telegram/bot/codes/1')
+
+        self.assertEqual(ctx.exception.status, 503)
+        self.assertEqual(ctx.exception.code, 'SESSION_BUSY')
+        self.assertEqual(str(ctx.exception), 'This account is busy.')
+
     async def test_callback_answered_before_backend_call(self):
         callback = FakeCallback('sgl:a:44')
         order = []

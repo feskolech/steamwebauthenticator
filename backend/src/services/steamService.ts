@@ -161,6 +161,11 @@ export function sessionNeedsRefresh(
   if (renewDue(refreshToken, session, now)) {
     return true;
   }
+  // A mobile refresh token should yield a mobile access token (needed for QR approval): refresh up front so the
+  // new token is saved by the session manager instead of being minted (and dropped) inside the QR call.
+  if (tokenAudiences(refreshToken).includes('mobile') && !tokenAudiences(session.oauthToken).includes('mobile')) {
+    return true;
+  }
   const expiresSoon = (token: string | undefined) => {
     const exp = tokenExp(token);
     return Boolean(exp) && (exp as number) <= now + SESSION_REFRESH_SKEW_SEC;
