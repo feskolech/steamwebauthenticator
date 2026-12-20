@@ -404,3 +404,64 @@ describe('telegram bot internal API routes', () => {
     await app.close();
   });
 });
+
+describe('bot API dedicated secret', () => {
+  const SECRET = 'bot-api-secret-value-123';
+  const envMut = env as { BOT_API_SECRET: string };
+  let original: string;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    queryRowsMock.mockReset();
+    original = envMut.BOT_API_SECRET;
+    queryRowsMock.mockResolvedValue([{ language: 'en' }] as never);
+  });
+
+  afterEach(() => {
+    envMut.BOT_API_SECRET = original;
+  });
+
+  function get(headers: Record<string, string>) {
+    return buildApp().then(async (app) => {
+      const response = await app.inject({ method: 'GET', url: '/api/telegram/bot/profile/12345', headers });
+      await app.close();
+      return response;
+    });
+  }
+
+  it('accepts the correct secret', async () => {
+    envMut.BOT_API_SECRET = SECRET;
+    const response = await get({ 'x-bot-api-secret': SECRET });
+    expect(response.statusCode).toBe(200);
+  });
+
+  it('rejects a wrong secret of the same length', async () => {
+    envMut.BOT_API_SECRET = SECRET;
+    const response = await get({ 'x-bot-api-secret': 'x'.repeat(SECRET.length) });
+    expect(response.statusCode).toBe(401);
+  });
+
+  it('rejects a secret of different length without throwing', async () => {
+    envMut.BOT_API_SECRET = SECRET;
+    const response = await get({ 'x-bot-api-secret': 'short' });
+    expect(response.statusCode).toBe(401);
+  });
+
+  it('does not accept the legacy token when a secret is configured', async () => {
+    envMut.BOT_API_SECRET = SECRET;
+    const response = await get(botHeaders());
+    expect(response.statusCode).toBe(401);
+  });
+
+  it('returns 404 for any request carrying x-forwarded-for', async () => {
+    envMut.BOT_API_SECRET = SECRET;
+    const response = await get({ 'x-bot-api-secret': SECRET, 'x-forwarded-for': '1.2.3.4' });
+    expect(response.statusCode).toBe(404);
+  });
+
+  it('falls back to the legacy token header when the secret is empty', async () => {
+    envMut.BOT_API_SECRET = '';
+    const response = await get(botHeaders());
+    expect(response.statusCode).toBe(200);
+  });
+});

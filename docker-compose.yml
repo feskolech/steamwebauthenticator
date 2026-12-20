@@ -45,11 +45,18 @@ services:
       DB_HOST: mysql
       DB_PORT: 3306
       RATE_LIMIT_REDIS_URL: ${RATE_LIMIT_REDIS_URL:-redis://redis:6379/0}
+      BOT_API_SECRET: ${BOT_API_SECRET:-}
     depends_on:
       mysql:
         condition: service_healthy
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health',{headers:{'x-forwarded-proto':'https'}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     expose:
       - "3001"
     ports:
@@ -84,8 +91,10 @@ services:
       - .env
     environment:
       BACKEND_INTERNAL_URL: http://backend:3001
+      BOT_API_SECRET: ${BOT_API_SECRET:-}
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     networks:
       - app_public
 

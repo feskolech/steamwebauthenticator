@@ -219,7 +219,6 @@ async def close_session() -> None:
 async def call_backend(method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
     url = f"{BACKEND_URL.rstrip('/')}{path}"
     headers = {
-        'x-telegram-bot-token': BOT_TOKEN,  # legacy header, removed in Task 10
         'x-bot-api-secret': BOT_API_SECRET,
         'x-forwarded-proto': 'https',
     }

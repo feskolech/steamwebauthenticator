@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import type { FastifyPluginAsync } from 'fastify';
 import { env } from '../config/env';
 import { execute, queryRows } from '../db/pool';
@@ -13,7 +14,34 @@ import {
 import { withAccountSession } from '../services/steamSessionManager';
 import { wsHub } from '../services/wsHub';
 
+let legacyAuthWarned = false;
+
+function secretsEqual(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 async function botAuth(request: any, reply: any): Promise<void> {
+  // Internal-only API: the bot reaches the backend directly, never via the proxy.
+  // Read the raw header (not request.ip, which trustProxy derives from it).
+  if (request.headers['x-forwarded-for'] !== undefined) {
+    return reply.code(404).send({ message: 'Not found' });
+  }
+
+  if (env.BOT_API_SECRET) {
+    const provided = request.headers['x-bot-api-secret'];
+    if (typeof provided !== 'string' || !secretsEqual(provided, env.BOT_API_SECRET)) {
+      return reply.code(401).send({ message: 'Invalid bot token' });
+    }
+    return;
+  }
+
+  if (!legacyAuthWarned) {
+    legacyAuthWarned = true;
+    request.log.warn('BOT_API_SECRET is not set; falling back to legacy x-telegram-bot-token auth');
+  }
+
   const rawToken = request.headers['x-telegram-bot-token'];
   if (Array.isArray(rawToken)) {
     return reply.code(401).send({ message: 'Invalid bot token' });

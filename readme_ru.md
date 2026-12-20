@@ -182,6 +182,7 @@ make dev
 - `FORCE_HTTPS` - включает HTTP->HTTPS redirect в production (`true` по умолчанию, можно отключить для специальных сценариев).
 - `OPENAPI_ENABLED` - управляет `/api-docs/openapi.json`; по умолчанию включен в dev/test и должен быть выключен в production, если не нужен явно.
 - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME` - настройки бота.
+- `BOT_API_SECRET` - общий секрет для внутреннего bot API (заголовок `x-bot-api-secret`). Генерация: `openssl rand -hex 32`. Если пустой, backend использует устаревшую проверку `x-telegram-bot-token` и пишет предупреждение.
 - `STEAM_POLL_INTERVAL_SEC` - интервал auto-confirm polling.
 - `TURNSTILE_ENABLED`, `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` - опциональная защита регистрации через Cloudflare Turnstile.
 - `VITE_TURNSTILE_SITE_KEY` - публичный site key для frontend registration flow. Должен совпадать с `TURNSTILE_SITE_KEY`.
@@ -342,7 +343,13 @@ Steam mobile confirmations требуют валидных session tokens (`stea
 
 Внутренние bot endpoints находятся под `/api/telegram/bot/*` и защищены заголовком:
 
-- `x-telegram-bot-token: $TELEGRAM_BOT_TOKEN`
+- `x-bot-api-secret: $BOT_API_SECRET`
+
+Бот обращается к backend напрямую по Docker-сети (`http://backend:3001`). Запросы с `X-Forwarded-For` (т.е. через прокси) получают 404. Дополнительно закройте путь в host nginx:
+
+```nginx
+location /api/telegram/bot/ { return 404; }
+```
 
 ## Скриншоты
 

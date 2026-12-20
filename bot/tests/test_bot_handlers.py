@@ -145,6 +145,35 @@ class BotHandlerTests(unittest.IsolatedAsyncioTestCase):
 
                 self.assertEqual(message.answers[0]['text'], bot_module.tr(lang, key))
 
+    async def test_call_backend_sends_secret_and_no_legacy_token(self):
+        captured = {}
+
+        class FakeResponse:
+            status = 200
+
+            async def json(self, content_type=None):
+                return {}
+
+        class FakeRequest:
+            async def __aenter__(self):
+                return FakeResponse()
+
+            async def __aexit__(self, *exc):
+                return False
+
+        def fake_request(*args, **kwargs):
+            captured.update(kwargs['headers'])
+            return FakeRequest()
+
+        fake_session = SimpleNamespace(request=fake_request)
+        with patch.object(bot_module, 'get_session', return_value=fake_session), patch.object(
+            bot_module, 'BOT_API_SECRET', 's3cret'
+        ):
+            await bot_module.call_backend('GET', '/api/telegram/bot/codes/1')
+
+        self.assertEqual(captured['x-bot-api-secret'], 's3cret')
+        self.assertNotIn('x-telegram-bot-token', captured)
+
     async def test_call_backend_carries_backend_code(self):
         class FakeResponse:
             status = 503

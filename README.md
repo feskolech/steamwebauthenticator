@@ -182,6 +182,7 @@ Core variables:
 - `FORCE_HTTPS` enables HTTP->HTTPS redirects in production (`true` by default, can be disabled for special deployments).
 - `OPENAPI_ENABLED` controls `/api-docs/openapi.json`; enabled by default in dev/test and should stay off in production unless explicitly needed.
 - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME` bot settings.
+- `BOT_API_SECRET` shared secret for the internal bot API (`x-bot-api-secret` header). Generate with `openssl rand -hex 32`. If empty, the backend falls back to the legacy `x-telegram-bot-token` check and logs a warning.
 - `STEAM_POLL_INTERVAL_SEC` auto-confirm polling interval.
 - `TURNSTILE_ENABLED`, `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` optional Cloudflare Turnstile backend protection.
 - `VITE_TURNSTILE_SITE_KEY` frontend public site key for invisible Turnstile registration flow. It must equal `TURNSTILE_SITE_KEY`.
@@ -342,7 +343,13 @@ Only active `pending` confirmations are shown in the queue view.
 
 Internal bot endpoints are under `/api/telegram/bot/*` and protected by header:
 
-- `x-telegram-bot-token: $TELEGRAM_BOT_TOKEN`
+- `x-bot-api-secret: $BOT_API_SECRET`
+
+The bot calls the backend directly on the Docker network (`http://backend:3001`). Requests carrying `X-Forwarded-For` (i.e. coming through a proxy) get 404. Block the path in the host nginx as well:
+
+```nginx
+location /api/telegram/bot/ { return 404; }
+```
 
 ## Screenshots
 

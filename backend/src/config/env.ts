@@ -52,6 +52,7 @@ const envSchema = z.object({
   ENCRYPTION_KEY: z.string().min(16),
   TELEGRAM_BOT_TOKEN: z.string().optional().default(''),
   TELEGRAM_BOT_USERNAME: z.string().optional().default(''),
+  BOT_API_SECRET: z.string().optional().default(''),
   ADMIN_EMAIL: z.string().email().default('admin@admin.com'),
   ADMIN_PASSWORD: z.string().min(6).default('admin123'),
   STEAM_POLL_INTERVAL_SEC: z.coerce.number().default(20),
