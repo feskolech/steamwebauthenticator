@@ -410,7 +410,7 @@ export async function isIncomingOnlyTradeOffer(params: {
   }
 }
 
-function isSteamSessionExpiredError(error: unknown): boolean {
+export function isSteamSessionExpiredError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '');
   const normalized = message.toLowerCase();
   return (

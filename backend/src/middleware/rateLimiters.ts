@@ -1,6 +1,7 @@
-import Redis from 'ioredis';
+import type Redis from 'ioredis';
 import { RateLimiterMemory, RateLimiterRedis } from 'rate-limiter-flexible';
 import { env } from '../config/env';
+import { getRedis } from '../utils/redis';
 
 type RateLimiterOptions = {
   keyPrefix: string;
@@ -13,9 +14,6 @@ type RateLimiterLike = {
   consume: (key: string) => Promise<unknown>;
 };
 
-let redisClient: Redis | null = null;
-let redisErrorLogged = false;
-
 export function getRateLimiterStoreKind(config: Pick<typeof env, 'NODE_ENV' | 'RATE_LIMIT_REDIS_URL'> = env): 'memory' | 'redis' {
   if (config.NODE_ENV === 'test') {
     return 'memory';
@@ -25,22 +23,11 @@ export function getRateLimiterStoreKind(config: Pick<typeof env, 'NODE_ENV' | 'R
 }
 
 function getRedisClient(): Redis {
-  if (!redisClient) {
-    redisClient = new Redis(env.RATE_LIMIT_REDIS_URL, {
-      maxRetriesPerRequest: 1,
-      enableOfflineQueue: false,
-      lazyConnect: false
-    });
-
-    redisClient.on('error', (error) => {
-      if (!redisErrorLogged) {
-        redisErrorLogged = true;
-        console.error('Redis rate limiter unavailable, falling back to in-memory insurance limiter.', error);
-      }
-    });
+  const client = getRedis();
+  if (!client) {
+    throw new Error('RATE_LIMIT_REDIS_URL is not configured');
   }
-
-  return redisClient;
+  return client;
 }
 
 function createMemoryLimiter(options: RateLimiterOptions): RateLimiterMemory {
