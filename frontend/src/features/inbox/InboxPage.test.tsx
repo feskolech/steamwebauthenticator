@@ -104,7 +104,7 @@ describe('InboxPage', () => {
     renderApp(<InboxPage />, '/inbox');
     expect(await within(list()).findByText('AK-47 | Redline ×2 → AWP | Asiimov')).toBeTruthy();
     const pane = within(details());
-    expect(pane.getByText('You give')).toBeTruthy();
+    expect(await pane.findByText('You give')).toBeTruthy();
     expect(pane.getByText('×2')).toBeTruthy();
     expect(pane.getByText('AWP | Asiimov')).toBeTruthy();
     const picture = details().querySelector('li img')!;
