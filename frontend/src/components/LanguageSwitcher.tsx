@@ -1,6 +1,5 @@
-import { Globe } from 'lucide-react';
+import clsx from 'clsx';
 import { useTranslation } from 'react-i18next';
-import { Button } from './ui/Button';
 
 type Props = {
   onChange?: (lang: 'en' | 'ru') => void;
@@ -10,34 +9,24 @@ export function LanguageSwitcher({ onChange }: Props) {
   const { i18n, t } = useTranslation();
   const current = i18n.language.startsWith('ru') ? 'ru' : 'en';
 
-  const setLang = (next: 'en' | 'ru') => {
-    if (next === current) {
-      return;
-    }
-    void i18n.changeLanguage(next);
-    onChange?.(next);
-  };
-
   return (
-    <div className="flex items-center gap-1 rounded-xl border border-base-200 bg-white/70 p-1 dark:border-base-700 dark:bg-base-800/70">
-      <Globe size={14} className="mx-1 text-base-500" />
-      <Button
-        variant={current === 'en' ? 'primary' : 'secondary'}
-        className="h-8 px-2 text-xs"
-        onClick={() => setLang('en')}
-        title={`${t('settings.language')}: EN`}
-      >
-        EN
-      </Button>
-      <Button
-        variant={current === 'ru' ? 'primary' : 'secondary'}
-        className="h-8 px-2 text-xs"
-        onClick={() => setLang('ru')}
-        title={`${t('settings.language')}: RU`}
-      >
-        RU
-      </Button>
+    <div role="group" aria-label={t('settings.language')} className="flex rounded-lg border border-line p-0.5">
+      {(['en', 'ru'] as const).map((lang) => (
+        <button
+          key={lang}
+          type="button"
+          aria-pressed={current === lang}
+          onClick={() => {
+            if (lang !== current) {
+              void i18n.changeLanguage(lang);
+              onChange?.(lang);
+            }
+          }}
+          className={clsx('h-8 rounded-md px-2.5 text-xs font-semibold', current === lang ? 'bg-raise text-ink' : 'text-mute hover:text-ink')}
+        >
+          {lang.toUpperCase()}
+        </button>
+      ))}
     </div>
   );
 }
-

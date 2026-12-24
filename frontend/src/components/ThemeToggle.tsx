@@ -1,7 +1,7 @@
 import { MoonStar, Sun } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Button } from './ui/Button';
 import { useTheme } from '../hooks/useTheme';
+import { IconButton } from './ui/Button';
 
 type Props = {
   onChange?: (theme: 'light' | 'dark') => void;
@@ -12,18 +12,15 @@ export function ThemeToggle({ onChange }: Props) {
   const { theme, setTheme } = useTheme();
 
   return (
-    <Button
-      variant="secondary"
-      className="h-10 gap-2"
+    <IconButton
+      label={`${t('settings.theme')}: ${theme === 'dark' ? t('settings.dark') : t('settings.light')}`}
       onClick={() => {
         const next = theme === 'dark' ? 'light' : 'dark';
         setTheme(next);
         onChange?.(next);
       }}
-      title={`${t('settings.theme')}: ${theme === 'dark' ? t('settings.dark') : t('settings.light')}`}
     >
-      {theme === 'dark' ? <Sun size={16} /> : <MoonStar size={16} />}
-      <span>{t('settings.theme')}</span>
-    </Button>
+      {theme === 'dark' ? <Sun size={18} /> : <MoonStar size={18} />}
+    </IconButton>
   );
 }

@@ -10,6 +10,7 @@ import {
 import { authApi } from '../api';
 import type { User } from '../types';
 import i18n from '../i18n';
+import { queryClient } from '../lib/queries';
 
 type AuthContextType = {
   user: User | null;
@@ -119,6 +120,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     await authApi.logout();
+    queryClient.clear();
     setUser(null);
   }, []);
 

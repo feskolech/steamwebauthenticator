@@ -8,6 +8,7 @@ import type {
   LogItem,
   NotificationItem,
   RegistrationInvite,
+  SessionHealth,
   UserWebhook,
   User
 } from '../types';
@@ -148,8 +149,8 @@ export const accountApi = {
     accountId: number,
     data: { steamLoginSecure?: string; sessionid?: string; oauthToken?: string; refreshToken?: string; steamid?: string }
   ) => apiClient.post<{ success: boolean }>(`/api/accounts/${accountId}/session`, data),
-  reconnect: (accountId: number, payload: { password: string; guardCode?: string }) =>
-    apiClient.post<{ success: boolean; steamid: string }>(`/api/accounts/${accountId}/reconnect`, payload)
+  reconnect: (accountId: number, payload: { password: string }) =>
+    apiClient.post<{ success: boolean; steamid: string; sessionHealth: SessionHealth }>(`/api/accounts/${accountId}/reconnect`, payload)
 };
 
 export const accountOrganizationApi = {
@@ -249,7 +250,6 @@ export const adminApi = {
   settings: () =>
     apiClient.get<{
       registrationEnabled: boolean;
-      registrationMode: 'open' | 'disabled' | 'domain_allowlist';
       registrationMode: 'open' | 'disabled' | 'domain_allowlist' | 'invite_only';
       allowedEmailDomains: string[];
       updatedAt: string | null;

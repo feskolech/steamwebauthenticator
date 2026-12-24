@@ -60,7 +60,7 @@ export function LoginPage() {
 
   useEffect(() => {
     if (user) {
-      navigate('/dashboard', { replace: true });
+      navigate('/inbox', { replace: true });
     }
   }, [user, navigate]);
 
@@ -247,7 +247,7 @@ export function LoginPage() {
         if (status.status === 'ok') {
           sessionStorage.removeItem(TELEGRAM_OAUTH_STORAGE_KEY);
           await refreshUser();
-          navigate('/dashboard');
+          navigate('/inbox');
           return;
         }
 
@@ -348,7 +348,7 @@ export function LoginPage() {
           setRequires2fa(true);
           setTwofaMethod(result.method ?? 'telegram');
         } else {
-          navigate('/dashboard');
+          navigate('/inbox');
         }
       } else {
         if (!registerChallenge || registerChallenge.expiresAt <= Date.now()) {
@@ -363,7 +363,7 @@ export function LoginPage() {
 
         const turnstileToken = TURNSTILE_SITE_KEY ? await executeTurnstile() : undefined;
         await register(email, password, registerChallenge.token, inviteCode, company, turnstileToken);
-        navigate('/dashboard');
+        navigate('/inbox');
       }
     } catch (err: any) {
       setError(err?.response?.data?.message || err.message || t('auth.requestFailed'));
@@ -383,7 +383,7 @@ export function LoginPage() {
       } else {
         await verifyTelegram2fa(email, twofaCode);
       }
-      navigate('/dashboard');
+      navigate('/inbox');
     } catch (err: any) {
       setError(err?.response?.data?.message || err.message || t('auth.invalidCode'));
     } finally {
@@ -416,7 +416,7 @@ export function LoginPage() {
         challenge: typeof (options as any).challenge === 'string' ? (options as any).challenge : undefined
       });
       await refreshUser();
-      navigate('/dashboard');
+      navigate('/inbox');
     } catch (err: any) {
       setError(err?.response?.data?.message || err.message || t('auth.passkeyLoginFailed'));
     } finally {
@@ -427,15 +427,15 @@ export function LoginPage() {
   return (
     <AuthLayout>
       <div className="space-y-5 animate-fade-in-up">
-        <div className="flex items-center gap-2 rounded-xl bg-base-100 p-1 dark:bg-base-800">
+        <div className="flex items-center gap-2 rounded-lg bg-bg p-1">
           <button
-            className={`flex-1 rounded-lg px-3 py-2 text-sm ${mode === 'login' ? 'bg-white dark:bg-base-900' : ''}`}
+            className={`flex-1 rounded-lg px-3 py-2 text-sm ${mode === 'login' ? 'bg-raise font-semibold text-ink' : 'text-mute'}`}
             onClick={() => setMode('login')}
           >
             {t('auth.login')}
           </button>
           <button
-            className={`flex-1 rounded-lg px-3 py-2 text-sm ${mode === 'register' ? 'bg-white dark:bg-base-900' : ''}`}
+            className={`flex-1 rounded-lg px-3 py-2 text-sm ${mode === 'register' ? 'bg-raise font-semibold text-ink' : 'text-mute'}`}
             onClick={() => setMode('register')}
           >
             {t('auth.register')}
@@ -493,7 +493,7 @@ export function LoginPage() {
               />
             )}
 
-          {error && <div className="rounded-xl bg-red-100 px-3 py-2 text-sm text-red-700">{error}</div>}
+          {error && <div className="rounded-lg bg-bad/10 px-3 py-2 text-sm text-bad">{error}</div>}
 
           <div className="flex gap-2">
             {!requires2fa ? (
@@ -525,7 +525,7 @@ export function LoginPage() {
           </div>
         </div>
 
-        <div className="space-y-2 border-t border-base-200 pt-4 dark:border-base-700">
+        <div className="space-y-2 border-t border-line pt-4">
           <Button variant="secondary" className="w-full" onClick={() => void onTelegramOAuth()}>
             {t('auth.loginTelegram')}
           </Button>
@@ -534,7 +534,7 @@ export function LoginPage() {
           </Button>
 
           {telegramOAuth && (
-            <div className="rounded-xl border border-accent-500/20 bg-accent-500/10 p-3 text-xs">
+            <div className="rounded-lg border border-info/30 bg-info/10 p-3 text-xs">
               <div>{t('auth.telegramPending')}</div>
               <div>{t('auth.telegramReturnHint')}</div>
               <div>{t('auth.command')}: {telegramOAuth.manualCommand}</div>
@@ -554,7 +554,7 @@ export function LoginPage() {
                         if (status.status === 'ok') {
                           sessionStorage.removeItem(TELEGRAM_OAUTH_STORAGE_KEY);
                           await refreshUser();
-                          navigate('/dashboard');
+                          navigate('/inbox');
                           return;
                         }
 

@@ -109,6 +109,19 @@ function mapLoginEvent(row: LogRow, details: Record<string, unknown>): LogViewIt
     };
   }
 
+  if (action === 'qr_login_approved') {
+    return {
+      ...createBase(row, 'steam', 'steam.login.qrApproved'),
+      details: {
+        action,
+        device: details.device ?? null,
+        ip: details.ip ?? null,
+        location: details.location ?? null,
+        source: details.source ?? null
+      }
+    };
+  }
+
   return createBase(row, 'auth', 'auth.login.unknown');
 }
 

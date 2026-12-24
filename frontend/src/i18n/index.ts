@@ -22,4 +22,10 @@ i18n
     }
   });
 
+const syncLang = (language: string) => {
+  document.documentElement.lang = language;
+};
+syncLang(i18n.language);
+i18n.on('languageChanged', syncLang);
+
 export default i18n;

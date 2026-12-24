@@ -6,7 +6,7 @@ import { Badge } from '../components/ui/Badge';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { SensitiveActionModal } from '../components/security/SensitiveActionModal';
-import { Input } from '../components/ui/Input';
+import { Input, Select } from '../components/ui/Input';
 import type { AdminLogItem, RegistrationInvite } from '../types';
 
 type Scope = 'all' | 'steam' | 'auth' | 'security';
@@ -87,18 +87,18 @@ export function AdminPage() {
   };
 
   return (
-    <div className="space-y-4">
-      <h1 className="text-2xl font-bold">{t('admin.title')}</h1>
-      {error && <div className="rounded-xl bg-red-100 px-3 py-2 text-sm text-red-700">{error}</div>}
+    <div className="mx-auto max-w-5xl space-y-4 p-4 md:p-7">
+      <h1 className="text-[26px] font-semibold leading-tight tracking-tight md:text-[22px]">{t('admin.title')}</h1>
+      {error && <div className="rounded-lg bg-bad/10 px-3 py-2 text-sm text-bad">{error}</div>}
 
       <div className="grid gap-4 md:grid-cols-2">
         <Card>
-          <div className="text-sm text-base-500">{t('admin.users')}</div>
-          <div className="text-2xl font-bold">{overview?.users ?? 0}</div>
+          <div className="text-sm text-mute">{t('admin.users')}</div>
+          <div className="text-[26px] font-semibold leading-tight tracking-tight md:text-[22px]">{overview?.users ?? 0}</div>
         </Card>
         <Card>
-          <div className="text-sm text-base-500">{t('admin.accounts')}</div>
-          <div className="text-2xl font-bold">{overview?.accounts ?? 0}</div>
+          <div className="text-sm text-mute">{t('admin.accounts')}</div>
+          <div className="text-[26px] font-semibold leading-tight tracking-tight md:text-[22px]">{overview?.accounts ?? 0}</div>
         </Card>
       </div>
 
@@ -106,7 +106,7 @@ export function AdminPage() {
         <div className="space-y-3">
           <div>
             <div className="font-semibold">{t('admin.registration')}</div>
-            <div className="text-sm text-base-500">
+            <div className="text-sm text-mute">
               {registrationEnabled ? t('admin.enabled') : t('admin.disabled')}
             </div>
           </div>
@@ -114,20 +114,18 @@ export function AdminPage() {
           <div className="grid gap-3 md:grid-cols-3">
             <label className="text-sm">
               <div className="mb-1">{t('admin.registrationEnabledLabel')}</div>
-              <select
-                className="input-base"
+              <Select
                 value={registrationEnabled ? 'enabled' : 'disabled'}
                 onChange={(event) => setRegistrationEnabled(event.target.value === 'enabled')}
               >
                 <option value="enabled">{t('admin.enabled')}</option>
                 <option value="disabled">{t('admin.disabled')}</option>
-              </select>
+              </Select>
             </label>
 
             <label className="text-sm">
               <div className="mb-1">{t('admin.registrationMode')}</div>
-              <select
-                className="input-base"
+              <Select
                 value={registrationMode}
                 onChange={(event) => setRegistrationMode(event.target.value as RegistrationMode)}
               >
@@ -135,13 +133,13 @@ export function AdminPage() {
                 <option value="disabled">{t('admin.registrationModeDisabled')}</option>
                 <option value="domain_allowlist">{t('admin.registrationModeDomainAllowlist')}</option>
                 <option value="invite_only">{t('admin.registrationModeInviteOnly')}</option>
-              </select>
+              </Select>
             </label>
 
             <label className="text-sm">
               <div className="mb-1">{t('admin.allowedDomains')}</div>
               <input
-                className="input-base"
+                className="field !h-auto py-2"
                 value={allowedDomains}
                 disabled={registrationMode !== 'domain_allowlist'}
                 onChange={(event) => setAllowedDomains(event.target.value)}
@@ -200,15 +198,15 @@ export function AdminPage() {
 
         <div className="mt-4 space-y-2 text-sm">
           {invites.map((invite) => (
-            <div key={invite.id} className="rounded-xl border border-base-200 p-3 dark:border-base-700">
+            <div key={invite.id} className="rounded-lg border border-line p-3">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <div className="font-mono font-medium">{invite.code}</div>
-                  <div className="text-xs text-base-500">
+                  <div className="text-xs text-mute">
                     {invite.note || t('admin.inviteNoNote')} · {new Date(invite.expiresAt).toLocaleString()}
                   </div>
                   {invite.usedAt && (
-                    <div className="text-xs text-base-500">
+                    <div className="text-xs text-mute">
                       {t('admin.inviteUsedBy', { email: invite.usedByEmail ?? t('admin.unknownActor') })}
                     </div>
                   )}
@@ -228,7 +226,7 @@ export function AdminPage() {
             </div>
           ))}
 
-          {invites.length === 0 && <div className="text-sm text-base-500">{t('admin.invitesEmpty')}</div>}
+          {invites.length === 0 && <div className="text-sm text-mute">{t('admin.invitesEmpty')}</div>}
         </div>
       </Card>
 
@@ -236,11 +234,11 @@ export function AdminPage() {
         <h2 className="mb-3 text-base font-semibold">{t('admin.recentUsers')}</h2>
         <div className="space-y-2 text-sm">
           {users.map((item) => (
-            <div key={item.id} className="rounded-xl border border-base-200 p-3 dark:border-base-700">
+            <div key={item.id} className="rounded-lg border border-line p-3">
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <div className="font-medium">{item.email}</div>
-                  <div className="text-xs text-base-500">
+                  <div className="text-xs text-mute">
                     {item.role} / {item.twofaMethod}
                   </div>
                 </div>
@@ -274,8 +272,7 @@ export function AdminPage() {
         <div className="mb-4 grid gap-3 md:grid-cols-2">
           <label className="text-sm">
             <div className="mb-1">{t('admin.auditScope')}</div>
-            <select
-              className="input-base"
+            <Select
               value={auditScope}
               onChange={(event) => {
                 setAuditScope(event.target.value as Scope);
@@ -285,13 +282,12 @@ export function AdminPage() {
               <option value="steam">{t('logs.scope.steam')}</option>
               <option value="auth">{t('logs.scope.auth')}</option>
               <option value="security">{t('logs.scope.security')}</option>
-            </select>
+            </Select>
           </label>
 
           <label className="text-sm">
             <div className="mb-1">{t('admin.auditUser')}</div>
-            <select
-              className="input-base"
+            <Select
               value={auditUserId}
               onChange={(event) => {
                 setAuditUserId(event.target.value);
@@ -303,13 +299,13 @@ export function AdminPage() {
                   {item.email}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
         </div>
 
         <div className="space-y-2 text-sm">
           {auditLogs.map((item) => (
-            <div key={item.id} className="rounded-xl border border-base-200 p-3 dark:border-base-700">
+            <div key={item.id} className="rounded-lg border border-line p-3">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
@@ -324,21 +320,21 @@ export function AdminPage() {
                     >
                       {t(`logs.scope.${item.category}`)}
                     </Badge>
-                    <span className="text-xs text-base-500">{item.userEmail ?? t('admin.unknownActor')}</span>
-                    {item.accountAlias && <span className="text-xs text-base-500">{item.accountAlias}</span>}
+                    <span className="text-xs text-mute">{item.userEmail ?? t('admin.unknownActor')}</span>
+                    {item.accountAlias && <span className="text-xs text-mute">{item.accountAlias}</span>}
                   </div>
                   <div className="font-medium">{t(`logs.events.${item.eventKey}`, item.context)}</div>
                 </div>
-                <div className="text-xs text-base-500">{new Date(item.createdAt).toLocaleString()}</div>
+                <div className="text-xs text-mute">{new Date(item.createdAt).toLocaleString()}</div>
               </div>
 
-              <pre className="mt-2 overflow-x-auto rounded-lg bg-base-100 p-2 text-xs dark:bg-base-800">
+              <pre className="mt-2 overflow-x-auto rounded-lg bg-bg p-2 text-xs">
                 {JSON.stringify(item.details, null, 2)}
               </pre>
             </div>
           ))}
 
-          {auditLogs.length === 0 && <div className="text-sm text-base-500">{t('admin.auditEmpty')}</div>}
+          {auditLogs.length === 0 && <div className="text-sm text-mute">{t('admin.auditEmpty')}</div>}
         </div>
       </Card>
 

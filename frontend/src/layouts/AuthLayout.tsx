@@ -1,3 +1,4 @@
+import { ShieldCheck } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LanguageSwitcher } from '../components/LanguageSwitcher';
@@ -5,26 +6,20 @@ import { ThemeToggle } from '../components/ThemeToggle';
 
 export function AuthLayout({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
-
   return (
-    <div className="flex min-h-screen items-center justify-center p-4">
-      <div className="glass-card relative grid w-full max-w-5xl grid-cols-1 overflow-hidden p-0 md:grid-cols-[1.1fr_1fr]">
-        <div className="relative hidden p-10 md:block">
-          <div className="absolute inset-0 bg-gradient-to-br from-accent-500/20 to-transparent" />
-          <div className="relative z-10 flex h-full flex-col justify-between">
-            <div>
-              <h1 className="text-3xl font-bold">{t('appName')}</h1>
-              <p className="mt-3 max-w-sm text-sm text-base-700 dark:text-base-200">{t('subtitle')}</p>
-            </div>
-          </div>
-        </div>
-        <div className="p-6 md:p-10">
-          <div className="mb-4 flex justify-end gap-2">
+    <div className="flex min-h-dvh flex-col items-center px-4 py-6 md:justify-center">
+      <div className="w-full max-w-md">
+        <div className="mb-6 flex items-center justify-between gap-3">
+          <span className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+            <ShieldCheck size={24} />
+            {t('appName')}
+          </span>
+          <div className="flex items-center gap-1">
             <LanguageSwitcher />
             <ThemeToggle />
           </div>
-          {children}
         </div>
+        <div className="rounded-2xl border border-line bg-panel p-5 md:p-7">{children}</div>
       </div>
     </div>
   );

@@ -32,6 +32,16 @@ export type Account = {
   tags?: AccountTag[];
   hasRecoveryCode?: boolean;
   createdAt?: string;
+  sessionHealth?: SessionHealth;
+};
+
+export type SessionHealth = {
+  status: 'ok' | 'refreshing' | 'attention' | 'broken';
+  canApproveQr: boolean;
+  reason?: 'revoked' | 'client_token' | 'renew_failed' | 'no_refresh_token' | 'steam_unavailable';
+  refreshTokenExpiresAt?: string;
+  lastRefreshAt?: string;
+  lastErrorAt?: string;
 };
 
 export type AccountFolder = {
@@ -108,4 +118,9 @@ export type ConfirmationQueueItem = {
   status: string;
   created_at: string;
   updated_at: string;
+};
+
+export type InboxItem = ConfirmationQueueItem & {
+  accountId: number;
+  accountAlias: string;
 };

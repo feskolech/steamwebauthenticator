@@ -12,8 +12,8 @@ export default defineConfig({
         name: 'SteamGuard Web',
         short_name: 'SteamGuard',
         description: 'Open-source web Steam authenticator with multi-account support',
-        theme_color: '#0f172a',
-        background_color: '#020617',
+        theme_color: '#1b2028',
+        background_color: '#1b2028',
         display: 'standalone',
         start_url: '/',
         icons: [
@@ -30,7 +30,7 @@ export default defineConfig({
         ]
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,png,svg,ico}']
+        globPatterns: ['**/*.{js,css,html,png,svg,ico,woff2}']
       }
     })
   ],

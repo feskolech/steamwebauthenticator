@@ -865,7 +865,7 @@ describe('account and bot API routes', () => {
       method: 'POST',
       url: '/api/accounts/11/reconnect',
       headers: {
-        cookie: `${sessionCookie({ id: USER_ID, email: 'user@example.com', role: 'user' })}; ${csrf.csrfCookie}`,
+        cookie: `${sessionCookie({ id: USER_ID, email: 'user@example.com', role: 'user' })}; ${sensitiveCookie()}; ${csrf.csrfCookie}`,
         'csrf-token': csrf.csrfToken
       },
       payload: { password: 'steam-pw', guardCode: 'IGNORED' }
@@ -895,7 +895,7 @@ describe('account and bot API routes', () => {
       method: 'POST',
       url: '/api/accounts/11/reconnect',
       headers: {
-        cookie: `${sessionCookie({ id: USER_ID, email: 'user@example.com', role: 'user' })}; ${csrf.csrfCookie}`,
+        cookie: `${sessionCookie({ id: USER_ID, email: 'user@example.com', role: 'user' })}; ${sensitiveCookie()}; ${csrf.csrfCookie}`,
         'csrf-token': csrf.csrfToken
       },
       payload: { password: 'wrong' }
@@ -917,7 +917,7 @@ describe('account and bot API routes', () => {
       method: 'POST',
       url: '/api/accounts/11/session/upgrade',
       headers: {
-        cookie: `${sessionCookie({ id: USER_ID, email: 'user@example.com', role: 'user' })}; ${csrf.csrfCookie}`,
+        cookie: `${sessionCookie({ id: USER_ID, email: 'user@example.com', role: 'user' })}; ${sensitiveCookie()}; ${csrf.csrfCookie}`,
         'csrf-token': csrf.csrfToken
       }
     });
@@ -925,6 +925,28 @@ describe('account and bot API routes', () => {
     expect(response.statusCode).toBe(200);
     expect(loginMobileWithoutPassword).toHaveBeenCalledTimes(1);
     expect(response.json()).toMatchObject({ sessionHealth: { status: expect.any(String) } });
+
+    await app.close();
+  });
+
+  it.each(['reconnect', 'session/upgrade'])('%s requires sensitive re-auth', async (path) => {
+    reconnectQueryRows();
+
+    const app = await buildApp();
+    const csrf = await csrfContext(app);
+    const response = await app.inject({
+      method: 'POST',
+      url: `/api/accounts/11/${path}`,
+      headers: {
+        cookie: `${sessionCookie({ id: USER_ID, email: 'user@example.com', role: 'user' })}; ${csrf.csrfCookie}`,
+        'csrf-token': csrf.csrfToken
+      },
+      payload: { password: 'steam-pw' }
+    });
+
+    expect(response.json()).toMatchObject({ code: 'SENSITIVE_AUTH_REQUIRED' });
+    expect(loginMobile).not.toHaveBeenCalled();
+    expect(loginMobileWithoutPassword).not.toHaveBeenCalled();
 
     await app.close();
   });
@@ -941,7 +963,7 @@ describe('account and bot API routes', () => {
       method: 'POST',
       url: '/api/accounts/99/session/upgrade',
       headers: {
-        cookie: `${sessionCookie({ id: USER_ID, email: 'user@example.com', role: 'user' })}; ${csrf.csrfCookie}`,
+        cookie: `${sessionCookie({ id: USER_ID, email: 'user@example.com', role: 'user' })}; ${sensitiveCookie()}; ${csrf.csrfCookie}`,
         'csrf-token': csrf.csrfToken
       }
     });

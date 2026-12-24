@@ -31,7 +31,7 @@ export function AdminRoute() {
   }
 
   if (user.role !== 'admin') {
-    return <Navigate to="/dashboard" replace />;
+    return <Navigate to="/inbox" replace />;
   }
 
   return <Outlet />;

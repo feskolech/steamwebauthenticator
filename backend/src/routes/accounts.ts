@@ -611,6 +611,10 @@ const accountRoutes: FastifyPluginAsync = async (app) => {
     // guardCode is accepted for older clients but ignored: the code is generated from shared_secret.
     Body: { password?: string; guardCode?: string };
   }>('/api/accounts/:accountId/reconnect', { preHandler: app.authenticate }, async (request, reply) => {
+    if (!requireSensitiveAuth(request, reply)) {
+      return;
+    }
+
     try {
       await guardWriteByIp(request.ip);
     } catch (error: any) {
@@ -644,6 +648,10 @@ const accountRoutes: FastifyPluginAsync = async (app) => {
     '/api/accounts/:accountId/session/upgrade',
     { preHandler: app.authenticate },
     async (request, reply) => {
+      if (!requireSensitiveAuth(request, reply)) {
+        return;
+      }
+
       try {
         await guardWriteByIp(request.ip);
       } catch (error: any) {

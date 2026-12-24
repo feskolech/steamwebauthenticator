@@ -20,7 +20,12 @@ export default tseslint.config(
     rules: {
       ...reactHooks.configs.recommended.rules,
       'react-refresh/only-export-components': 'off',
-      '@typescript-eslint/no-explicit-any': 'off'
+      '@typescript-eslint/no-explicit-any': 'off',
+      // All copy lives in src/i18n: no words typed straight into JSX.
+      'no-restricted-syntax': [
+        'error',
+        { selector: 'JSXText[value=/[A-Za-zА-Яа-яЁё]{3,}/]', message: 'Move this text to src/i18n/*.json.' }
+      ]
     }
   }
 );

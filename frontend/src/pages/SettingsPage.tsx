@@ -1,18 +1,21 @@
 import { useEffect, useState } from 'react';
 import { startRegistration } from '@simplewebauthn/browser';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
+import { toast } from 'sonner';
 import { settingsApi, authApi } from '../api';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
-import { Input } from '../components/ui/Input';
+import { Input, Select } from '../components/ui/Input';
 import { SensitiveActionModal } from '../components/security/SensitiveActionModal';
 import { useAuth } from '../contexts/AuthContext';
+import { errorText } from '../lib/errors';
 import type { UserWebhook } from '../types';
 
 export function SettingsPage() {
   const { t } = useTranslation();
-  const { refreshUser } = useAuth();
+  const { user, refreshUser, logout } = useAuth();
   const [language, setLanguage] = useState<'en' | 'ru'>('en');
   const [theme, setTheme] = useState<'light' | 'dark'>('dark');
   const [twofaMethod, setTwofaMethod] = useState<'none' | 'telegram' | 'webauthn' | 'totp'>('none');
@@ -41,7 +44,6 @@ export function SettingsPage() {
   const [recoveryModalOpen, setRecoveryModalOpen] = useState(false);
   const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
 
   const load = async () => {
     const [settings, webhookResponse] = await Promise.all([settingsApi.get(), settingsApi.webhooks()]);
@@ -63,6 +65,10 @@ export function SettingsPage() {
     void load();
   }, []);
 
+  const attempt = (action: () => Promise<void>) => {
+    action().catch((error: unknown) => toast.error(errorText(error)));
+  };
+
   const save = async () => {
     try {
       await settingsApi.update({
@@ -72,9 +78,9 @@ export function SettingsPage() {
         telegramNotifyLoginCodes
       });
       await refreshUser();
-      setMessage(t('settings.saved'));
+      toast.success(t('settings.saved'));
     } catch (error: any) {
-      setMessage(error?.response?.data?.message || t('settings.saveFailed'));
+      toast.error(errorText(error, 'settings.saveFailed'));
     }
   };
 
@@ -84,9 +90,9 @@ export function SettingsPage() {
       const response = await startRegistration(options as any);
       await authApi.webauthnRegisterVerify(response);
       setTwofaMethod('webauthn');
-      setMessage(t('settings.passkeyAttached'));
+      toast.success(t('settings.passkeyAttached'));
     } catch (error: any) {
-      setMessage(error?.response?.data?.message || t('settings.passkeySetupFailed'));
+      toast.error(errorText(error, 'settings.passkeySetupFailed'));
     }
   };
 
@@ -96,9 +102,9 @@ export function SettingsPage() {
       await settingsApi.update({
         telegramNotifyLoginCodes
       });
-      setMessage(t('settings.saved'));
+      toast.success(t('settings.saved'));
     } catch (error: any) {
-      setMessage(error?.response?.data?.message || t('settings.saveFailed'));
+      toast.error(errorText(error, 'settings.saveFailed'));
     } finally {
       setTelegramNotifySaving(false);
     }
@@ -109,9 +115,8 @@ export function SettingsPage() {
       setTotpBusy(true);
       const response = await settingsApi.startTotpSetup();
       setTotpSetup({ secret: response.secret, qrCodeDataUrl: response.qrCodeDataUrl });
-      setMessage(null);
     } catch (error: any) {
-      setMessage(error?.response?.data?.message || t('settings.totpSetupFailed'));
+      toast.error(errorText(error, 'settings.totpSetupFailed'));
     } finally {
       setTotpBusy(false);
     }
@@ -125,9 +130,9 @@ export function SettingsPage() {
       setTotpCode('');
       await load();
       setTwofaMethod('totp');
-      setMessage(t('settings.totpAttached'));
+      toast.success(t('settings.totpAttached'));
     } catch (error: any) {
-      setMessage(error?.response?.data?.message || t('settings.totpVerifyFailed'));
+      toast.error(errorText(error, 'settings.totpVerifyFailed'));
     } finally {
       setTotpBusy(false);
     }
@@ -147,9 +152,9 @@ export function SettingsPage() {
       setWebhookTargetType('generic');
       setWebhookEventTypes(['trade', 'login']);
       await load();
-      setMessage(t('settings.webhookSaved'));
+      toast.success(t('settings.webhookSaved'));
     } catch (error: any) {
-      setMessage(error?.response?.data?.message || t('settings.webhookSaveFailed'));
+      toast.error(errorText(error, 'settings.webhookSaveFailed'));
     } finally {
       setWebhookSaving(false);
     }
@@ -164,48 +169,45 @@ export function SettingsPage() {
       setRecoveryCodes(response.codes);
       setHasRecoveryCodes(true);
       setRecoveryModalOpen(false);
-      setMessage(t('settings.recoveryCodesGenerated'));
+      toast.success(t('settings.recoveryCodesGenerated'));
     } catch (error: any) {
-      setRecoveryError(error?.response?.data?.message || t('settings.recoveryCodesFailed'));
+      setRecoveryError(errorText(error, 'settings.recoveryCodesFailed'));
     } finally {
       setRecoveryBusy(false);
     }
   };
 
   return (
-    <div className="space-y-4">
-      <h1 className="text-2xl font-bold">{t('settings.title')}</h1>
+    <div className="mx-auto max-w-3xl space-y-4 p-4 md:p-7">
+      <h1 className="text-[26px] font-semibold leading-tight tracking-tight md:text-[22px]">{t('settings.title')}</h1>
 
       <Card>
         <div className="grid gap-3 md:grid-cols-2">
           <label className="text-sm">
             <div className="mb-1">{t('settings.language')}</div>
-            <select
-              className="input-base"
+            <Select
               value={language}
               onChange={(event) => setLanguage(event.target.value as 'en' | 'ru')}
             >
               <option value="en">{t('settings.english')}</option>
               <option value="ru">{t('settings.russian')}</option>
-            </select>
+            </Select>
           </label>
 
           <label className="text-sm">
             <div className="mb-1">{t('settings.theme')}</div>
-            <select
-              className="input-base"
+            <Select
               value={theme}
               onChange={(event) => setTheme(event.target.value as 'light' | 'dark')}
             >
               <option value="light">{t('settings.light')}</option>
               <option value="dark">{t('settings.dark')}</option>
-            </select>
+            </Select>
           </label>
 
           <label className="text-sm">
             <div className="mb-1">{t('settings.twofa')}</div>
-            <select
-              className="input-base"
+            <Select
               value={twofaMethod}
               onChange={(event) =>
                 setTwofaMethod(event.target.value as 'none' | 'telegram' | 'webauthn' | 'totp')
@@ -215,7 +217,7 @@ export function SettingsPage() {
               <option value="telegram">{t('settings.telegramCodeMethod')}</option>
               <option value="totp" disabled={!hasTotpSecret}>{t('settings.totpMethod')}</option>
               <option value="webauthn" disabled={!hasPasskeys}>{t('settings.passkeyMethod')}</option>
-            </select>
+            </Select>
           </label>
         </div>
 
@@ -230,14 +232,16 @@ export function SettingsPage() {
         </div>
 
         {totpSetup && (
-          <div className="mt-4 rounded-xl border border-base-200 p-4 dark:border-base-700">
+          <div className="mt-4 rounded-lg border border-line p-4">
             <div className="mb-2 font-medium">{t('settings.totpSetupTitle')}</div>
             <img src={totpSetup.qrCodeDataUrl} alt={t('settings.totpQrAlt')} className="h-40 w-40 rounded-lg bg-white p-2" />
-            <div className="mt-3 text-sm text-base-500">{t('settings.totpSecret')}</div>
+            <div className="mt-3 text-sm text-mute">{t('settings.totpSecret')}</div>
             <code className="block break-all text-xs">{totpSetup.secret}</code>
             <div className="mt-3 flex gap-2">
               <Input
                 placeholder={t('auth.totpCode')}
+                inputMode="numeric"
+                autoComplete="one-time-code"
                 value={totpCode}
                 onChange={(event) => setTotpCode(event.target.value)}
               />
@@ -251,7 +255,7 @@ export function SettingsPage() {
 
       <Card>
         <h2 className="mb-2 text-base font-semibold">{t('settings.recoveryCodes')}</h2>
-        <div className="text-sm text-base-500">
+        <div className="text-sm text-mute">
           {hasRecoveryCodes ? t('settings.recoveryCodesConfigured') : t('settings.recoveryCodesMissing')}
         </div>
         <div className="mt-3 flex flex-wrap gap-2">
@@ -261,11 +265,11 @@ export function SettingsPage() {
         </div>
 
         {recoveryCodes.length > 0 && (
-          <div className="mt-4 rounded-xl border border-warning/40 bg-warning/10 p-4 text-sm">
+          <div className="mt-4 rounded-lg border border-warn/40 bg-warn/10 p-4 text-sm">
             <div className="font-semibold">{t('settings.recoveryCodesCopyNow')}</div>
             <div className="mt-2 grid gap-2 md:grid-cols-2">
               {recoveryCodes.map((code) => (
-                <code key={code} className="rounded-lg bg-white/70 px-2 py-1 text-xs dark:bg-base-900/50">
+                <code key={code} className="rounded-lg bg-bg px-2 py-1 text-xs">
                   {code}
                 </code>
               ))}
@@ -276,7 +280,7 @@ export function SettingsPage() {
 
       <Card>
         <h2 className="mb-2 text-base font-semibold">{t('settings.telegram')}</h2>
-        <div className="text-sm text-base-500">
+        <div className="text-sm text-mute">
           {t('settings.linked')}:{' '}
           {telegramInfo.linked
             ? `${t('common.yes')} (${telegramInfo.username ?? t('settings.usernameHidden')})`
@@ -287,10 +291,10 @@ export function SettingsPage() {
           <Button
             variant="secondary"
             onClick={() => {
-              void (async () => {
+              attempt(async () => {
                 const response = await settingsApi.generateTelegramCode();
                 setTelegramCode(response.command);
-              })();
+              });
             }}
           >
             {t('settings.generateAddCode')}
@@ -300,10 +304,10 @@ export function SettingsPage() {
             <Button
               variant="danger"
               onClick={() => {
-                void (async () => {
+                attempt(async () => {
                   await settingsApi.unlinkTelegram();
                   await load();
-                })();
+                });
               }}
             >
               {t('settings.unlinkTelegram')}
@@ -317,20 +321,20 @@ export function SettingsPage() {
           </div>
         )}
 
-        <div className="mt-4 rounded-xl border border-base-200 p-3 dark:border-base-700">
+        <div className="mt-4 rounded-lg border border-line p-3">
           <label className="flex items-start gap-3 text-sm">
             <input
               type="checkbox"
-              className="mt-1 h-4 w-4 accent-primary"
+              className="mt-1 h-4 w-4 accent-ok"
               checked={telegramNotifyLoginCodes}
               disabled={!telegramInfo.linked}
               onChange={(event) => setTelegramNotifyLoginCodes(event.target.checked)}
             />
             <div>
               <div className="font-medium">{t('settings.telegramNotifyLoginCodes')}</div>
-              <div className="text-base-500">{t('settings.telegramNotifyLoginCodesHint')}</div>
+              <div className="text-mute">{t('settings.telegramNotifyLoginCodesHint')}</div>
               {!telegramInfo.linked && (
-                <div className="mt-1 text-warning">{t('settings.telegramLinkFirst')}</div>
+                <div className="mt-1 text-warn">{t('settings.telegramLinkFirst')}</div>
               )}
             </div>
           </label>
@@ -351,17 +355,17 @@ export function SettingsPage() {
         <h2 className="mb-2 text-base font-semibold">{t('settings.apiKeyForBots')}</h2>
         <Button
           onClick={() => {
-            void (async () => {
+            attempt(async () => {
               const response = await settingsApi.regenerateApiKey();
               setNewApiKey(response.apiKey);
-            })();
+            });
           }}
         >
           {t('settings.generateApiKey')}
         </Button>
 
         {newApiKey && (
-          <div className="mt-3 rounded-xl border border-warning/40 bg-warning/10 p-3 text-sm">
+          <div className="mt-3 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm">
             <div className="font-semibold">{t('settings.copyNow')}</div>
             <code className="font-mono text-xs">{newApiKey}</code>
           </div>
@@ -377,14 +381,13 @@ export function SettingsPage() {
           </label>
           <label className="text-sm">
             <div className="mb-1">{t('settings.webhookType')}</div>
-            <select
-              className="input-base"
+            <Select
               value={webhookTargetType}
               onChange={(event) => setWebhookTargetType(event.target.value as 'generic' | 'discord')}
             >
               <option value="generic">{t('settings.webhookTypeGeneric')}</option>
               <option value="discord">{t('settings.webhookTypeDiscord')}</option>
-            </select>
+            </Select>
           </label>
         </div>
 
@@ -403,7 +406,7 @@ export function SettingsPage() {
             <label key={item.key} className="flex items-center gap-2">
               <input
                 type="checkbox"
-                className="h-4 w-4 accent-primary"
+                className="h-4 w-4 accent-ok"
                 checked={webhookEventTypes.includes(item.key)}
                 onChange={(event) => {
                   setWebhookEventTypes((current) =>
@@ -428,13 +431,13 @@ export function SettingsPage() {
         </div>
 
         <div className="mt-4 space-y-2">
-          {webhooks.length === 0 && <div className="text-sm text-base-500">{t('settings.noWebhooks')}</div>}
+          {webhooks.length === 0 && <div className="text-sm text-mute">{t('settings.noWebhooks')}</div>}
           {webhooks.map((webhook) => (
-            <div key={webhook.id} className="rounded-xl border border-base-200 p-3 text-sm dark:border-base-700">
+            <div key={webhook.id} className="rounded-lg border border-line p-3 text-sm">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <div className="font-medium">{webhook.name}</div>
-                  <div className="text-xs text-base-500">{webhook.url}</div>
+                  <div className="text-xs text-mute">{webhook.url}</div>
                   <div className="mt-2 flex flex-wrap gap-1">
                     <Badge>{webhook.targetType}</Badge>
                     {webhook.eventTypes.map((eventType) => (
@@ -443,7 +446,7 @@ export function SettingsPage() {
                       </Badge>
                     ))}
                   </div>
-                  {webhook.lastError && <div className="mt-2 text-xs text-danger">{webhook.lastError}</div>}
+                  {webhook.lastError && <div className="mt-2 text-xs text-bad">{webhook.lastError}</div>}
                 </div>
 
                 <div className="flex gap-2">
@@ -456,9 +459,9 @@ export function SettingsPage() {
                           setWebhookBusyId(webhook.id);
                           await settingsApi.testWebhook(webhook.id);
                           await load();
-                          setMessage(t('settings.webhookTestSent'));
+                          toast.success(t('settings.webhookTestSent'));
                         } catch (error: any) {
-                          setMessage(error?.response?.data?.message || t('settings.webhookTestFailed'));
+                          toast.error(errorText(error, 'settings.webhookTestFailed'));
                         } finally {
                           setWebhookBusyId(null);
                         }
@@ -476,9 +479,9 @@ export function SettingsPage() {
                           setWebhookBusyId(webhook.id);
                           await settingsApi.deleteWebhook(webhook.id);
                           await load();
-                          setMessage(t('settings.webhookDeleted'));
+                          toast.success(t('settings.webhookDeleted'));
                         } catch (error: any) {
-                          setMessage(error?.response?.data?.message || t('settings.webhookDeleteFailed'));
+                          toast.error(errorText(error, 'settings.webhookDeleteFailed'));
                         } finally {
                           setWebhookBusyId(null);
                         }
@@ -494,7 +497,16 @@ export function SettingsPage() {
         </div>
       </Card>
 
-      {message && <div className="text-sm text-base-500">{message}</div>}
+      <div className="flex flex-wrap gap-2 md:hidden">
+        {user?.role === 'admin' && (
+          <Link to="/admin" className="inline-flex h-10 items-center rounded-lg border border-line2 px-4 font-semibold">
+            {t('nav.admin')}
+          </Link>
+        )}
+        <Button variant="secondary" onClick={() => void logout()}>
+          {t('auth.signOut')}
+        </Button>
+      </div>
 
       <SensitiveActionModal
         open={recoveryModalOpen}
