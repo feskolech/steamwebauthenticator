@@ -19,7 +19,7 @@
     "@fastify/helmet": "^13.0.2",
     "@fastify/multipart": "^9.4.0",
     "@fastify/swagger": "^9.8.1",
-    "@fastify/websocket": "^11.2.0",
+    "@fastify/websocket": "^11.3.8",
     "@simplewebauthn/server": "^13.2.2",
     "axios": "^1.19.0",
     "bcryptjs": "^2.4.3",
@@ -35,7 +35,7 @@
     "rate-limiter-flexible": "^5.0.4",
     "steam-totp": "^2.1.2",
     "steam-user": "^5.2.1",
-    "zod": "^3.24.2"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",
