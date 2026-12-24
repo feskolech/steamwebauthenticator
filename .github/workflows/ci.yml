@@ -78,3 +78,52 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm audit --omit=dev --audit-level=high
+
+  install-script:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck install.sh
+      - name: Fresh install with automatic HTTPS
+        run: printf '%s\n' 2 2 bad_domain steam.localhost not-an-email owner@example.com short 'Pa$$ word#1' 'Pa$$ word#1' '' | ./install.sh
+      - name: Site, API and sign-in work
+        run: |
+          get() { curl -fsSk --retry 20 --retry-all-errors --retry-delay 2 --resolve steam.localhost:443:127.0.0.1 -c jar -b jar "$@"; }
+          get https://steam.localhost/ | grep -q '<div id="root">'
+          csrf=$(get https://steam.localhost/api/auth/csrf | jq -r .csrfToken)
+          get https://steam.localhost/api/auth/login -H "csrf-token: $csrf" -H 'content-type: application/json' \
+            -d '{"email":"owner@example.com","password":"Pa$$ word#1"}' | jq -e '.user.role == "admin"'
+          get https://steam.localhost/api/admin/settings | jq -e '.registrationEnabled == false'
+          test "$(curl -sk --resolve steam.localhost:443:127.0.0.1 -o /dev/null -w '%{http_code}' https://steam.localhost/api/telegram/bot/accounts/1)" = 404
+          test "$(stat -c %a .env)" = 600
+      - name: Running it again keeps the secrets and the account
+        run: |
+          before=$(sha256sum .env)
+          printf '%s\n' 2 y | ./install.sh
+          test "$before" = "$(sha256sum .env)"
+      - name: A database without its .env is never overwritten
+        run: |
+          docker compose down
+          mv .env saved.env
+          if printf '%s\n' 2 1 owner@example.com '' '' | ./install.sh; then exit 1; fi
+          test ! -e .env
+      - name: Local install without a domain
+        run: |
+          mv saved.env .env && docker compose down -v && rm .env
+          printf '%s\n' 1 1 owner@example.com '' '' | ./install.sh
+          curl -fsS http://localhost:3100/ | grep -q '<div id="root">'
+          curl -fsS http://localhost:3100/api/auth/csrf | jq -e .csrfToken
+      - if: failure()
+        run: docker compose ps -a; docker compose logs --tail=80
+
+  install-script-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Script parses in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $errors = $null
+          [Management.Automation.Language.Parser]::ParseFile("$PWD\install.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors; exit 1 }

@@ -13,7 +13,8 @@ services:
       - mysql_data:/var/lib/mysql
       - ./docker/mysql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u${DB_USER}", "-p${DB_PASSWORD}"]
+      # TCP on purpose: during first-time setup MySQL answers on its socket before it is really ready.
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-u${DB_USER}", "-p${DB_PASSWORD}"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -60,7 +61,7 @@ services:
     expose:
       - "3001"
     ports:
-      - "127.0.0.1:3101:3001"
+      - "127.0.0.1:${BACKEND_PORT:-3101}:3001"
     networks:
       - db_internal
       - app_public
@@ -79,7 +80,7 @@ services:
     depends_on:
       - backend
     ports:
-      - "127.0.0.1:3100:3000"
+      - "127.0.0.1:${FRONTEND_PORT:-3100}:3000"
     networks:
       - app_public
 
@@ -112,10 +113,36 @@ services:
     networks:
       - app_public
 
+  # Public site with automatic HTTPS certificates. Enabled by COMPOSE_PROFILES=https in .env.
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    profiles:
+      - https
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_started
+    volumes:
+      - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    networks:
+      - app_public
+
 networks:
   db_internal:
     internal: true
   app_public:
 
 volumes:
+  caddy_config:
+  caddy_data:
   mysql_data:
