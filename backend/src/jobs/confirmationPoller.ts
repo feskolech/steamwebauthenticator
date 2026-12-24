@@ -5,22 +5,15 @@ import type { MaFile } from '../utils/mafile';
 import { sanitizeErrorForLog } from '../utils/apiErrors';
 import { SessionBusyError } from '../utils/accountLock';
 import {
-  generateSteamCode,
   isIncomingOnlyTradeOffer,
   listConfirmations,
   respondToConfirmation,
   type SteamConfirmation
 } from '../services/steamService';
-import {
-  telegramConfirmationInlineKeyboard,
-  telegramLoginCodeAlert,
-  telegramNewConfirmationText,
-  telegramNextCodeIn,
-  telegramNextSteamCode
-} from '../services/telegramCopy';
 import { wsHub } from '../services/wsHub';
-import { escapeHtml } from '../utils/html';
-import { sendTelegramMessage } from '../services/telegramService';
+import { finishResolvedCards } from '../services/confirmationCards';
+import { notifyRequest } from '../services/confirmationNotifier';
+import { storeTradeDetails, type TradeDetails } from '../services/tradeDetailsService';
 import { createUserNotification } from '../services/webhookService';
 import { expireStalePendingByKind } from '../services/confirmationCache';
 import type { AccountRef } from '../services/sessionStore';
@@ -69,67 +62,6 @@ export function resetPollerState(): void {
   lastWarnedError.clear();
 }
 
-function resolveCodeTtlSec(nowSec: number): number {
-  return 30 - (nowSec % 30) || 30;
-}
-
-async function sendLoginCodeAlert(params: {
-  telegramUserId: string | number;
-  language: string | null | undefined;
-  cacheId: number;
-  alias: string;
-  steamid: string;
-  confirmationId: string;
-  headline: string;
-  summary: string;
-  sharedSecret: string;
-}): Promise<void> {
-  const nowSec = Math.floor(Date.now() / 1000);
-  const ttlSec = resolveCodeTtlSec(nowSec);
-  const currentCode = generateSteamCode(params.sharedSecret);
-
-  if (ttlSec < 15) {
-    await sendTelegramMessage(
-      params.telegramUserId,
-      `${telegramLoginCodeAlert(params.language, {
-        alias: params.alias,
-        steamid: params.steamid,
-        confirmationId: params.confirmationId,
-        headline: params.headline,
-        summary: params.summary,
-        code: currentCode,
-        validForSec: ttlSec
-      })}\n${telegramNextCodeIn(params.language, ttlSec)}`,
-      {
-        inlineKeyboard: telegramConfirmationInlineKeyboard(params.language, 'login', params.cacheId)
-      }
-    );
-
-    void sendTelegramMessage(
-      params.telegramUserId,
-      () => telegramNextSteamCode(params.language, params.alias, generateSteamCode(params.sharedSecret)),
-      { delayMs: (ttlSec + 1) * 1000 }
-    );
-    return;
-  }
-
-  await sendTelegramMessage(
-    params.telegramUserId,
-    telegramLoginCodeAlert(params.language, {
-      alias: params.alias,
-      steamid: params.steamid,
-      confirmationId: params.confirmationId,
-      headline: params.headline,
-      summary: params.summary,
-      code: currentCode,
-      validForSec: ttlSec
-    }),
-    {
-      inlineKeyboard: telegramConfirmationInlineKeyboard(params.language, 'login', params.cacheId)
-    }
-  );
-}
-
 function toKind(confirmation: SteamConfirmation): Kind {
   return confirmation.type === 'trade' ? 'trade' : confirmation.type === 'login' ? 'login' : 'other';
 }
@@ -143,7 +75,8 @@ async function notifyNewConfirmation(
   ma: MaFile,
   confirmation: SteamConfirmation,
   kind: Kind,
-  cacheId: number
+  cacheId: number,
+  details: TradeDetails | null
 ): Promise<void> {
   const payload = {
     accountId: account.id,
@@ -157,32 +90,19 @@ async function notifyNewConfirmation(
   wsHub.sendToUser(Number(account.user_id), 'confirmation:new', payload);
   await createUserNotification(Number(account.user_id), kind === 'trade' ? 'trade' : 'login', payload);
 
-  // sendTelegramMessage only enqueues; a slow or hanging Telegram API never blocks the cycle.
+  // Sending only enqueues; a slow or hanging Telegram API never blocks the cycle.
   if (account.telegram_user_id) {
-    if (kind === 'login' && account.telegram_notify_login_codes) {
-      await sendLoginCodeAlert({
+    await notifyRequest(
+      {
+        userId: Number(account.user_id),
+        accountId: Number(account.id),
         telegramUserId: account.telegram_user_id,
-        language: account.language,
-        cacheId,
-        alias: account.alias,
-        steamid: ma.steamid ?? ma.Session?.SteamID ?? 'unknown',
-        confirmationId: confirmation.id,
-        headline: confirmation.headline,
-        summary: confirmation.summary,
-        sharedSecret: ma.shared_secret
-      });
-    } else {
-      const telegramKind = kind === 'trade' || kind === 'login' ? kind : null;
-      await sendTelegramMessage(
-        account.telegram_user_id,
-        telegramKind
-          ? telegramNewConfirmationText(account.language, telegramKind, account.alias, confirmation.headline)
-          : `New ${escapeHtml(kind)} confirmation for <b>${escapeHtml(account.alias)}</b>: ${escapeHtml(confirmation.headline)}`,
-        telegramKind
-          ? { inlineKeyboard: telegramConfirmationInlineKeyboard(account.language, telegramKind, cacheId) }
-          : undefined
-      );
-    }
+        language: account.language
+      },
+      { cacheId, alias: account.alias, kind, headline: confirmation.headline, summary: confirmation.summary, details },
+      ma,
+      Boolean(account.telegram_notify_login_codes)
+    );
   }
 
   if (kind === 'trade' || kind === 'login') {
@@ -277,7 +197,7 @@ async function autoConfirm(
 
   await execute(
     `UPDATE confirmations_cache
-     SET status = 'confirmed', updated_at = UTC_TIMESTAMP()
+     SET status = 'confirmed', resolved_by = 'auto', updated_at = UTC_TIMESTAMP()
      WHERE id = ?`,
     [cache.id]
   );
@@ -322,7 +242,12 @@ async function pollAccount(app: FastifyInstance, account: PollAccountRow, ref: A
       );
 
       if (inserted.affectedRows > 0) {
-        await notifyNewConfirmation(account, ma, confirmation, kind, Number(inserted.insertId));
+        const cacheId = Number(inserted.insertId);
+        const details =
+          kind === 'trade'
+            ? await withAccountSession(ref, (ctx) => storeTradeDetails(ctx, confirmation, cacheId), { source: 'poller' }).catch(() => null)
+            : null;
+        await notifyNewConfirmation(account, ma, confirmation, kind, cacheId, details);
       }
 
       const autoKind =
@@ -428,6 +353,7 @@ export async function runCycle(app: FastifyInstance, now: Date = new Date()): Pr
         }
       }
     }
+    await finishResolvedCards();
   } finally {
     sessionEvents.off('transition', onTransition);
     running = false;

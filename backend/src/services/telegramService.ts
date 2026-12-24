@@ -1,14 +1,20 @@
 import axios from 'axios';
 import { env } from '../config/env';
 
+export type InlineKeyboard = Array<Array<{ text: string; callbackData: string }>>;
+
 type TelegramSendOptions = {
   parseMode?: 'Markdown' | 'HTML';
-  inlineKeyboard?: Array<Array<{ text: string; callbackData: string }>>;
+  inlineKeyboard?: InlineKeyboard;
+  /** Called with the Telegram message id once the message is delivered. */
+  onSent?: (messageId: number) => void;
   /** Delay before the message is enqueued. */
   delayMs?: number;
 };
 
 type QueueItem = {
+  method: 'sendMessage' | 'editMessageText';
+  onSent?: (messageId: number) => void;
   payload: Record<string, unknown>;
 };
 
@@ -48,9 +54,13 @@ async function deliver(item: QueueItem): Promise<void> {
   let rateLimited = 0;
   for (;;) {
     try {
-      await axios.post(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, item.payload, {
+      const response = await axios.post(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${item.method}`, item.payload, {
         timeout: REQUEST_TIMEOUT_MS
       });
+      const messageId = Number(response?.data?.result?.message_id);
+      if (item.onSent && messageId > 0) {
+        item.onSent(messageId);
+      }
       return;
     } catch (error) {
       const e = error as TelegramError;
@@ -67,6 +77,11 @@ async function deliver(item: QueueItem): Promise<void> {
         retries5xx += 1;
         await sleep(1000 * retries5xx);
         continue;
+      }
+
+      // The owner deleted the card, or it already looks like this: nothing to fix.
+      if (item.method === 'editMessageText' && status === 400) {
+        return;
       }
 
       console.error('Telegram send error:', describeError(error));
@@ -123,7 +138,7 @@ export async function sendTelegramMessage(
         )
       };
     }
-    return { payload };
+    return { method: 'sendMessage', onSent: options?.onSent, payload };
   };
 
   if (options?.delayMs && options.delayMs > 0) {
@@ -143,4 +158,12 @@ export async function sendTelegramMessage(
   }
 
   enqueue(build());
+}
+
+/** Replaces a sent message and removes its buttons. */
+export function editTelegramMessage(chatId: string | number, messageId: string | number, text: string): void {
+  if (!env.TELEGRAM_BOT_TOKEN) {
+    return;
+  }
+  enqueue({ method: 'editMessageText', payload: { chat_id: chatId, message_id: Number(messageId), text, parse_mode: 'HTML' } });
 }

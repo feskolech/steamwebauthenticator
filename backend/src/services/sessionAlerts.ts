@@ -11,6 +11,7 @@ import {
 import { sessionEvents, type SessionTransition } from './steamSessionManager';
 import { telegramSessionBroken, telegramSessionRecovered } from './telegramCopy';
 import { sendTelegramMessage } from './telegramService';
+import { getTelegramSettingsSafe, shouldNotify } from './telegramSettingsService';
 
 /** The emitter may still hold the account lock (a reconnect can take ~60 s); wait it out. */
 const ALERT_LOCK_OPTS = { waitMs: 120_000 };
@@ -38,8 +39,12 @@ async function markNotified(accountId: number, notifiedStatus: HealthStatus): Pr
   }
 }
 
+async function wantsSessionAlerts(t: SessionTransition): Promise<boolean> {
+  return shouldNotify(await getTelegramSettingsSafe(t.userId), 'session', t.accountId);
+}
+
 async function notifyBroken(t: SessionTransition, owner: OwnerRow): Promise<void> {
-  if (owner.telegram_user_id) {
+  if (owner.telegram_user_id && (await wantsSessionAlerts(t))) {
     sendTelegramMessage(
       owner.telegram_user_id,
       telegramSessionBroken(owner.language, owner.alias, `${env.APP_URL}/accounts/${t.accountId}`)
@@ -57,7 +62,7 @@ async function notifyBroken(t: SessionTransition, owner: OwnerRow): Promise<void
 }
 
 async function notifyRecovered(t: SessionTransition, owner: OwnerRow): Promise<void> {
-  if (owner.telegram_user_id) {
+  if (owner.telegram_user_id && (await wantsSessionAlerts(t))) {
     sendTelegramMessage(owner.telegram_user_id, telegramSessionRecovered(owner.language, owner.alias));
   }
   await clearSessionExpiredNotifications(t.userId, t.accountId);

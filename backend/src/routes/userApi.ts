@@ -5,6 +5,7 @@ import { parseMaFile } from '../utils/mafile';
 import { sendApiError } from '../utils/apiErrors';
 import { generateSteamCode, respondToConfirmation } from '../services/steamService';
 import { listAccountTagsByAccountIds } from '../services/accountOrganizationService';
+import { finishResolvedCards } from '../services/confirmationCards';
 import { withAccountSession } from '../services/steamSessionManager';
 
 async function getAccountForUser(userId: number, accountId: number): Promise<any> {
@@ -122,9 +123,10 @@ const userApiRoutes: FastifyPluginAsync = async (app) => {
         }
 
         await execute(
-          "UPDATE confirmations_cache SET status = 'confirmed', updated_at = UTC_TIMESTAMP() WHERE account_id = ? AND confirmation_id = ?",
+          "UPDATE confirmations_cache SET status = 'confirmed', resolved_by = 'api', updated_at = UTC_TIMESTAMP() WHERE account_id = ? AND confirmation_id = ?",
           [accountId, confirmationId]
         );
+        void finishResolvedCards();
 
         return { success: true };
       } catch (error) {

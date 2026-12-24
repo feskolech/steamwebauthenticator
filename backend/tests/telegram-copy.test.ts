@@ -1,6 +1,6 @@
 import { escapeHtml } from '../src/utils/html';
 import {
-  telegramLoginCodeAlert,
+  telegramCodeLine,
   telegramSessionBroken,
   telegramSessionRecovered
 } from '../src/services/telegramCopy';
@@ -10,18 +10,8 @@ describe('telegram copy', () => {
     expect(escapeHtml('a_b<c>&"')).toBe('a_b&lt;c&gt;&amp;&quot;');
   });
 
-  it('login code alert escapes alias and wraps code in <code>', () => {
-    const text = telegramLoginCodeAlert('ru', {
-      alias: 'x<y',
-      steamid: '1',
-      confirmationId: '2',
-      headline: 'h',
-      summary: 's',
-      code: 'AB12C',
-      validForSec: 20
-    });
-    expect(text).toContain('x&lt;y');
-    expect(text).toContain('<code>AB12C</code>');
+  it('code line wraps the code in <code>', () => {
+    expect(telegramCodeLine('ru', 'AB12C', 20)).toBe('Код Steam Guard: <code>AB12C</code> (истекает через 20с)');
   });
 
   it('session broken', () => {

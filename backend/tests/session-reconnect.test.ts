@@ -82,6 +82,8 @@ function healthRow(overrides: Partial<HealthRow>): HealthRow {
 
 const fakeApp = { addHook: jest.fn() } as unknown as FastifyInstance;
 
+let telegramSettingsRows: unknown[] = [];
+
 beforeEach(() => {
   jest.clearAllMocks();
   sessionEvents.removeAllListeners();
@@ -94,6 +96,7 @@ beforeEach(() => {
   (loadSession as jest.Mock).mockResolvedValue({ session: { oauthToken: 'web-access' }, version: 1 });
   (execute as jest.Mock).mockResolvedValue({ affectedRows: 1 });
   (queryRows as jest.Mock).mockImplementation(async (sql: string) => {
+    if (/telegram_notification_settings|telegram_account_mutes/.test(sql)) return telegramSettingsRows;
     if (sql.includes('telegram_user_id')) {
       return [{ alias: 'Main', telegram_user_id: '555', language: 'ru' }];
     }
@@ -187,6 +190,16 @@ describe('health alerts', () => {
     await drainHealthAlerts();
     expect(sendTelegramMessage).not.toHaveBeenCalled();
     expect(replaceSessionExpiredNotification).not.toHaveBeenCalled();
+  });
+
+  it('stays silent in Telegram when session alerts are switched off, but still tells the site', async () => {
+    telegramSettingsRows = [{ trades: 1, logins: 1, market: 1, session_alerts: 0, quiet_preset: 'off' }];
+    health = healthRow({ status: 'broken', reason: 'revoked' });
+    sessionEvents.emit('transition', { accountId: 7, userId: 3, from: 'ok', to: 'broken', reason: 'revoked' });
+    await drainHealthAlerts();
+    telegramSettingsRows = [];
+    expect(sendTelegramMessage).not.toHaveBeenCalled();
+    expect(replaceSessionExpiredNotification).toHaveBeenCalledTimes(1);
   });
 
   it('a re-break after recovery notifies again', async () => {

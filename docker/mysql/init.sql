@@ -186,10 +186,41 @@ CREATE TABLE IF NOT EXISTS confirmations_cache (
   headline VARCHAR(255) NOT NULL,
   summary TEXT NULL,
   status ENUM('pending', 'confirmed', 'rejected', 'expired', 'processing') NOT NULL DEFAULT 'pending',
+  details_json JSON NULL,
+  resolved_by VARCHAR(16) NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY uq_confirmations (account_id, confirmation_id),
   CONSTRAINT fk_confirmations_account FOREIGN KEY (account_id) REFERENCES user_accounts(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS telegram_notification_settings (
+  user_id BIGINT UNSIGNED PRIMARY KEY,
+  trades BOOLEAN NOT NULL DEFAULT TRUE,
+  logins BOOLEAN NOT NULL DEFAULT TRUE,
+  market BOOLEAN NOT NULL DEFAULT TRUE,
+  session_alerts BOOLEAN NOT NULL DEFAULT TRUE,
+  quiet_preset ENUM('off','23-08','01-08') NOT NULL DEFAULT 'off',
+  CONSTRAINT fk_telegram_notification_settings_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS telegram_account_mutes (
+  user_id BIGINT UNSIGNED NOT NULL,
+  account_id BIGINT UNSIGNED NOT NULL,
+  PRIMARY KEY (user_id, account_id),
+  CONSTRAINT fk_telegram_account_mutes_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_telegram_account_mutes_account FOREIGN KEY (account_id) REFERENCES user_accounts(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS telegram_messages (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  chat_id BIGINT NOT NULL,
+  message_id BIGINT NOT NULL,
+  confirmation_cache_id BIGINT UNSIGNED NOT NULL,
+  finished_at TIMESTAMP NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_telegram_messages_open (finished_at),
+  CONSTRAINT fk_telegram_messages_confirmation FOREIGN KEY (confirmation_cache_id) REFERENCES confirmations_cache(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS notifications (

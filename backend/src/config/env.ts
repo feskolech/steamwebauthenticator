@@ -19,6 +19,15 @@ export function isRedisUrl(value: string): boolean {
   }
 }
 
+function isTimeZone(value: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const envBoolean = z.preprocess((value) => {
   if (typeof value === 'boolean') {
     return value;
@@ -62,6 +71,8 @@ const envSchema = z.object({
     message: 'RATE_LIMIT_REDIS_URL must be a valid redis:// or rediss:// URL'
   }),
   RATE_LIMIT_REDIS_PREFIX: z.string().default(''),
+  /** Used for quiet hours and times in Telegram messages. */
+  APP_TIMEZONE: z.string().default('Europe/Moscow').refine(isTimeZone, { message: 'APP_TIMEZONE must be a name like Europe/Berlin' }),
   TURNSTILE_ENABLED: envBoolean.default(false),
   TURNSTILE_SECRET_KEY: z.string().optional().default(''),
   TURNSTILE_SITE_KEY: z.string().optional().default('')

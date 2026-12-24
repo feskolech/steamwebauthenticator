@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
-import type { FastifyPluginAsync } from 'fastify';
+import type { FastifyBaseLogger, FastifyPluginAsync, FastifyReply } from 'fastify';
 import { env } from '../config/env';
 import { execute, queryRows } from '../db/pool';
 import { decryptForUser, encryptForUser } from '../utils/crypto';
@@ -11,7 +11,17 @@ import {
   normalizeSteamQrChallengeUrl,
   respondToConfirmation
 } from '../services/steamService';
-import { withAccountSession } from '../services/steamSessionManager';
+import { cardKind, finishResolvedCards, renderConfirmationCard, type CardItem } from '../services/confirmationCards';
+import type { SessionHealth } from '../services/sessionHealth';
+import { getSessionHealth, withAccountSession } from '../services/steamSessionManager';
+import {
+  getTelegramSettings,
+  QUIET_PRESETS,
+  setAccountMuted,
+  updateTelegramSettings,
+  type QuietPreset
+} from '../services/telegramSettingsService';
+import { isOneSided, readDetails } from '../services/tradeDetailsService';
 import { wsHub } from '../services/wsHub';
 
 function secretsEqual(provided: string, expected: string): boolean {
@@ -40,6 +50,158 @@ async function botAuth(request: any, reply: any): Promise<void> {
   if (!env.TELEGRAM_BOT_TOKEN || typeof token !== 'string' || !secretsEqual(token, env.TELEGRAM_BOT_TOKEN)) {
     return reply.code(401).send({ message: 'Invalid bot token' });
   }
+}
+
+type BotUser = { id: number; password_hash: string; language: string };
+
+type OverviewRow = {
+  id: number;
+  alias: string;
+  encrypted_ma: string;
+  auto_confirm_trades: number;
+  auto_confirm_trade_mode: string;
+  auto_confirm_logins: number;
+  pending: number;
+};
+
+type CachedRequest = {
+  account_id: number;
+  confirmation_id: string;
+  nonce: string | null;
+  kind: string;
+  status: string;
+  headline: string;
+  summary: string | null;
+  details_json: unknown;
+};
+
+type Outcome = { ok: true; item: CachedRequest } | { ok: false; status: number; body: { code?: string; message: string } };
+
+type PendingItem = CardItem & { accountId: number };
+
+async function linkedUser(telegramUserId: string): Promise<BotUser | null> {
+  const users = await queryRows<BotUser[]>(
+    'SELECT id, password_hash, language FROM users WHERE telegram_user_id = ? LIMIT 1',
+    [telegramUserId]
+  );
+  return users[0] ?? null;
+}
+
+const notLinked = (reply: FastifyReply) => reply.code(404).send({ message: 'No linked user for telegram id' });
+
+const allowsBulk = (item: CardItem): boolean => item.kind === 'trade' && !isOneSided(item);
+
+async function settingsView(user: BotUser) {
+  return { ...(await getTelegramSettings(user.id)), language: user.language ?? 'en', timeZone: env.APP_TIMEZONE };
+}
+
+async function pendingItems(userId: number, accountId: number | null): Promise<PendingItem[]> {
+  const rows = await queryRows<Array<{ id: number; alias: string } & CachedRequest>>(
+    `SELECT c.id, c.account_id, a.alias, c.kind, c.headline, c.summary, c.details_json
+     FROM confirmations_cache c
+     JOIN user_accounts a ON a.id = c.account_id
+     WHERE a.user_id = ? AND c.status = 'pending' ${accountId === null ? '' : 'AND a.id = ?'}
+     ORDER BY c.created_at, c.id
+     LIMIT 100`,
+    accountId === null ? [userId] : [userId, accountId]
+  );
+  return rows.map((row) => ({
+    cacheId: Number(row.id),
+    accountId: Number(row.account_id),
+    alias: row.alias,
+    kind: row.kind,
+    headline: row.headline,
+    summary: row.summary,
+    details: readDetails(row.details_json)
+  }));
+}
+
+/** Answers one stored request in Steam. Throws Steam and session errors; everything else is an Outcome. */
+async function respondToCached(
+  user: BotUser,
+  cacheId: number,
+  accept: boolean,
+  log: FastifyBaseLogger,
+  sure = false
+): Promise<Outcome> {
+  const rows = await queryRows<CachedRequest[]>(
+    `SELECT c.account_id, c.confirmation_id, c.nonce, c.kind, c.status, c.headline, c.summary, c.details_json
+     FROM confirmations_cache c
+     JOIN user_accounts a ON a.id = c.account_id
+     WHERE c.id = ?
+       AND a.user_id = ?
+     LIMIT 1`,
+    [cacheId, user.id]
+  );
+  const item = rows[0];
+  if (!item) {
+    return { ok: false, status: 404, body: { message: 'Confirmation not found' } };
+  }
+  if (item.status !== 'pending') {
+    return { ok: false, status: 409, body: { code: 'CONFIRMATION_GONE', message: `Confirmation already ${item.status}` } };
+  }
+  const nonce = item.nonce;
+  if (!nonce) {
+    return { ok: false, status: 400, body: { message: 'Nonce missing' } };
+  }
+  if (accept && !sure && isOneSided({ ...item, headline: item.headline ?? '', details: readDetails(item.details_json) })) {
+    return { ok: false, status: 409, body: { code: 'NEEDS_SECOND_TAP', message: 'You would get nothing in return' } };
+  }
+
+  // Claim the row before contacting Steam so two callbacks can never act on it twice.
+  const claimed = await execute(
+    "UPDATE confirmations_cache SET status = 'processing', updated_at = UTC_TIMESTAMP() WHERE id = ? AND status = 'pending'",
+    [cacheId]
+  );
+  if (claimed.affectedRows === 0) {
+    throw new ApiError('CONFIRMATION_GONE');
+  }
+
+  // Best effort: a failed release must not mask the original outcome (the stale sweep recovers the row).
+  const releaseClaim = async () => {
+    try {
+      await execute(
+        "UPDATE confirmations_cache SET status = 'pending', updated_at = UTC_TIMESTAMP() WHERE id = ? AND status = 'processing'",
+        [cacheId]
+      );
+    } catch (releaseError) {
+      log.error({ err: sanitizeErrorForLog(releaseError), cacheId }, 'Failed to release confirmation claim');
+    }
+  };
+
+  let success: boolean;
+  try {
+    success = await withAccountSession(
+      { accountId: item.account_id, userId: user.id, passwordHash: user.password_hash },
+      ({ ma, session }) => respondToConfirmation({ ma, session, confirmationId: item.confirmation_id, nonce, accept }),
+      { source: 'bot' }
+    );
+  } catch (error) {
+    await releaseClaim();
+    throw error;
+  }
+  if (!success) {
+    await releaseClaim();
+    return { ok: false, status: 400, body: { message: 'Steam confirmation failed' } };
+  }
+
+  await execute(
+    "UPDATE confirmations_cache SET status = ?, resolved_by = 'telegram', updated_at = UTC_TIMESTAMP() WHERE id = ?",
+    [accept ? 'confirmed' : 'rejected', cacheId]
+  );
+
+  if (item.kind === 'trade' || item.kind === 'login') {
+    await execute(
+      `INSERT INTO logs (user_id, account_id, type, details)
+       VALUES (?, ?, ?, JSON_OBJECT('confirmationId', ?, 'action', ?, 'source', 'telegram_inline'))`,
+      [user.id, item.account_id, item.kind, item.confirmation_id, accept ? 'confirm' : 'reject']
+    );
+    wsHub.sendToUser(user.id, `${item.kind}:${accept ? 'confirmed' : 'rejected'}`, {
+      accountId: item.account_id,
+      confirmationId: item.confirmation_id
+    });
+  }
+  return { ok: true, item };
 }
 
 const botRoutes: FastifyPluginAsync = async (app) => {
@@ -77,9 +239,19 @@ const botRoutes: FastifyPluginAsync = async (app) => {
        VALUES (?, ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 2 MINUTE))`,
       [user.id, encryptForUser(qrUrl, user.password_hash, user.id)]
     );
-    const accounts = await queryRows<{ id: number; alias: string }[]>(
+    const rows = await queryRows<{ id: number; alias: string }[]>(
       'SELECT id, alias FROM user_accounts WHERE user_id = ? ORDER BY alias LIMIT 50',
       [user.id]
+    );
+    const accounts = await Promise.all(
+      rows.map(async (row) => {
+        const health = await getSessionHealth({
+          accountId: Number(row.id),
+          userId: user.id,
+          passwordHash: user.password_hash
+        }).catch(() => null);
+        return { ...row, canApproveQr: Boolean(health?.canApproveQr) && health?.status !== 'broken' };
+      })
     );
 
     return { requestId: Number(inserted.insertId), accounts, language: user.language ?? 'en', expiresInSec: 120 };
@@ -385,9 +557,10 @@ const botRoutes: FastifyPluginAsync = async (app) => {
       }
 
       await execute(
-        "UPDATE confirmations_cache SET status = 'confirmed', updated_at = UTC_TIMESTAMP() WHERE account_id = ? AND confirmation_id = ?",
+        "UPDATE confirmations_cache SET status = 'confirmed', resolved_by = 'telegram', updated_at = UTC_TIMESTAMP() WHERE account_id = ? AND confirmation_id = ?",
         [account.id, request.body.confirmationId]
       );
+      void finishResolvedCards();
     } catch (error) {
       return sendApiError(request, reply, error);
     }
@@ -396,129 +569,205 @@ const botRoutes: FastifyPluginAsync = async (app) => {
   });
 
   app.post<{
-    Body: {
-      telegramUserId: string;
-      cacheId: number;
-      accept: boolean;
-    };
+    Body: { telegramUserId: string; cacheId: number; accept: boolean; sure?: boolean };
   }>('/api/telegram/bot/respond', { preHandler: botAuth }, async (request, reply) => {
-    const users = await queryRows<{ id: number; password_hash: string; language: string }[]>(
-      'SELECT id, password_hash, language FROM users WHERE telegram_user_id = ? LIMIT 1',
-      [request.body.telegramUserId]
-    );
-
-    const user = users[0];
+    const user = await linkedUser(request.body.telegramUserId);
     if (!user) {
-      return reply.code(404).send({ message: 'No linked user for telegram id' });
+      return notLinked(reply);
     }
 
-    const rows = await queryRows<
-      {
-        account_id: number;
-        confirmation_id: string;
-        nonce: string | null;
-        kind: string;
-        status: string;
-      }[]
-    >(
-      `SELECT c.account_id, c.confirmation_id, c.nonce, c.kind, c.status
-       FROM confirmations_cache c
-       JOIN user_accounts a ON a.id = c.account_id
-       WHERE c.id = ?
-         AND a.user_id = ?
-       LIMIT 1`,
-      [request.body.cacheId, user.id]
-    );
-
-    const item = rows[0];
-    if (!item) {
-      return reply.code(404).send({ message: 'Confirmation not found' });
-    }
-
-    if (item.status !== 'pending') {
-      return reply.code(409).send({ code: 'CONFIRMATION_GONE', message: `Confirmation already ${item.status}` });
-    }
-
-    const nonce = item.nonce;
-    if (!nonce) {
-      return reply.code(400).send({ message: 'Nonce missing' });
-    }
-
-    // Claim the row before contacting Steam so two callbacks can never act on it twice.
-    const claimed = await execute(
-      "UPDATE confirmations_cache SET status = 'processing', updated_at = UTC_TIMESTAMP() WHERE id = ? AND status = 'pending'",
-      [request.body.cacheId]
-    );
-    if (claimed.affectedRows === 0) {
-      return sendApiError(request, reply, new ApiError('CONFIRMATION_GONE'));
-    }
-
-    // Best effort: a failed release must not mask the original outcome (the stale sweep recovers the row).
-    const releaseClaim = async () => {
-      try {
-        await execute(
-          "UPDATE confirmations_cache SET status = 'pending', updated_at = UTC_TIMESTAMP() WHERE id = ? AND status = 'processing'",
-          [request.body.cacheId]
-        );
-      } catch (releaseError) {
-        request.log.error(
-          { err: sanitizeErrorForLog(releaseError), cacheId: request.body.cacheId },
-          'Failed to release confirmation claim'
-        );
-      }
-    };
-
-    let success: boolean;
+    const { cacheId, accept } = request.body;
     try {
-      success = await withAccountSession(
-        { accountId: item.account_id, userId: user.id, passwordHash: user.password_hash },
-        ({ ma, session }) =>
-          respondToConfirmation({
-            ma,
-            session,
-            confirmationId: item.confirmation_id,
-            nonce,
-            accept: request.body.accept
-          }),
-        { source: 'bot' }
-      );
+      const outcome = await respondToCached(user, cacheId, accept, request.log, request.body.sure === true);
+      if (!outcome.ok) {
+        return reply.code(outcome.status).send(outcome.body);
+      }
+      return {
+        success: true,
+        kind: outcome.item.kind,
+        accountId: outcome.item.account_id,
+        confirmationId: outcome.item.confirmation_id,
+        status: accept ? 'confirmed' : 'rejected',
+        language: user.language ?? 'en'
+      };
     } catch (error) {
-      await releaseClaim();
       return sendApiError(request, reply, error);
+    } finally {
+      void finishResolvedCards();
     }
+  });
 
-    if (!success) {
-      await releaseClaim();
-      return reply.code(400).send({ message: 'Steam confirmation failed' });
-    }
-
-    const nextStatus = request.body.accept ? 'confirmed' : 'rejected';
-    await execute(
-      'UPDATE confirmations_cache SET status = ?, updated_at = UTC_TIMESTAMP() WHERE id = ?',
-      [nextStatus, request.body.cacheId]
-    );
-
-    if (item.kind === 'trade' || item.kind === 'login') {
-      await execute(
-        `INSERT INTO logs (user_id, account_id, type, details)
-         VALUES (?, ?, ?, JSON_OBJECT('confirmationId', ?, 'action', ?, 'source', 'telegram_inline'))`,
-        [user.id, item.account_id, item.kind, item.confirmation_id, request.body.accept ? 'confirm' : 'reject']
+  /** Everything the menu, codes and accounts screens show. */
+  app.get<{ Params: { telegramUserId: string } }>(
+    '/api/telegram/bot/overview/:telegramUserId',
+    { preHandler: botAuth },
+    async (request, reply) => {
+      const user = await linkedUser(request.params.telegramUserId);
+      if (!user) {
+        return notLinked(reply);
+      }
+      const rows = await queryRows<OverviewRow[]>(
+        `SELECT a.id, a.alias, a.encrypted_ma, a.auto_confirm_trades, a.auto_confirm_trade_mode, a.auto_confirm_logins,
+                (SELECT COUNT(*) FROM confirmations_cache c WHERE c.account_id = a.id AND c.status = 'pending') AS pending
+         FROM user_accounts a WHERE a.user_id = ? ORDER BY a.alias`,
+        [user.id]
       );
-
-      wsHub.sendToUser(user.id, `${item.kind}:${request.body.accept ? 'confirmed' : 'rejected'}`, {
-        accountId: item.account_id,
-        confirmationId: item.confirmation_id
-      });
+      const { mutedAccountIds } = await getTelegramSettings(user.id);
+      const accounts = await Promise.all(
+        rows.map(async (row) => {
+          const id = Number(row.id);
+          // One unreadable account must not hide the others.
+          let code: string | null = null;
+          let health: SessionHealth = { status: 'broken', canApproveQr: false };
+          try {
+            code = generateSteamCode(parseMaFile(decryptForUser(row.encrypted_ma, user.password_hash, user.id)).shared_secret);
+            health = await getSessionHealth({ accountId: id, userId: user.id, passwordHash: user.password_hash });
+          } catch (error) {
+            request.log.warn({ accountId: id, err: sanitizeErrorForLog(error) }, 'Incomplete account in bot overview');
+          }
+          return {
+            id,
+            alias: row.alias,
+            code,
+            health,
+            pending: Number(row.pending),
+            muted: mutedAccountIds.includes(id),
+            autoTrades: row.auto_confirm_trades ? (row.auto_confirm_trade_mode === 'incoming_only' ? 'incoming_only' : 'all') : 'off',
+            autoLogins: Boolean(row.auto_confirm_logins)
+          };
+        })
+      );
+      return {
+        language: user.language ?? 'en',
+        appUrl: env.APP_URL,
+        secondsLeft: 30 - (Math.floor(Date.now() / 1000) % 30),
+        accounts,
+        pendingTotal: accounts.reduce((sum, account) => sum + account.pending, 0)
+      };
     }
+  );
 
-    return {
-      success: true,
-      kind: item.kind,
-      accountId: item.account_id,
-      confirmationId: item.confirmation_id,
-      status: nextStatus,
-      language: user.language ?? 'en'
-    };
+  app.get<{ Params: { telegramUserId: string }; Querystring: { accountId?: string } }>(
+    '/api/telegram/bot/inbox/:telegramUserId',
+    { preHandler: botAuth },
+    async (request, reply) => {
+      const user = await linkedUser(request.params.telegramUserId);
+      if (!user) {
+        return notLinked(reply);
+      }
+      const items = await pendingItems(user.id, Number(request.query.accountId) || null);
+      return {
+        language: user.language ?? 'en',
+        items: items.map((item) => ({
+          cacheId: item.cacheId,
+          accountId: item.accountId,
+          alias: item.alias,
+          kind: cardKind(item),
+          text: renderConfirmationCard(user.language, item),
+          bulk: allowsBulk(item)
+        }))
+      };
+    }
+  );
+
+  /** Sign-ins and one-sided trades are never part of "approve all": each needs its own look. */
+  app.post<{ Body: { telegramUserId: string; accountId: number } }>(
+    '/api/telegram/bot/confirm-all',
+    { preHandler: botAuth },
+    async (request, reply) => {
+      const user = await linkedUser(request.body.telegramUserId);
+      if (!user) {
+        return notLinked(reply);
+      }
+      const items = (await pendingItems(user.id, Number(request.body.accountId))).filter(allowsBulk);
+      let confirmed = 0;
+      let failed = 0;
+      for (const item of items) {
+        try {
+          const outcome = await respondToCached(user, item.cacheId, true, request.log);
+          confirmed += outcome.ok ? 1 : 0;
+          failed += outcome.ok ? 0 : 1;
+        } catch (error) {
+          request.log.warn({ cacheId: item.cacheId, err: sanitizeErrorForLog(error) }, 'Bot approve-all stopped');
+          failed = items.length - confirmed;
+          break;
+        }
+      }
+      void finishResolvedCards();
+      return { confirmed, failed };
+    }
+  );
+
+  app.get<{ Params: { telegramUserId: string } }>(
+    '/api/telegram/bot/settings/:telegramUserId',
+    { preHandler: botAuth },
+    async (request, reply) => {
+      const user = await linkedUser(request.params.telegramUserId);
+      return user ? settingsView(user) : notLinked(reply);
+    }
+  );
+
+  app.patch<{ Params: { telegramUserId: string }; Body: Record<string, unknown> }>(
+    '/api/telegram/bot/settings/:telegramUserId',
+    { preHandler: botAuth },
+    async (request, reply) => {
+      const user = await linkedUser(request.params.telegramUserId);
+      if (!user) {
+        return notLinked(reply);
+      }
+      const body = request.body ?? {};
+      const patch: Record<string, unknown> = {};
+      for (const key of ['trades', 'logins', 'market', 'sessionAlerts'] as const) {
+        if (typeof body[key] === 'boolean') {
+          patch[key] = body[key];
+        }
+      }
+      if (QUIET_PRESETS.includes(body.quietPreset as QuietPreset)) {
+        patch.quietPreset = body.quietPreset;
+      }
+      if (Object.keys(patch).length > 0) {
+        await updateTelegramSettings(user.id, patch);
+      }
+      if (body.language === 'ru' || body.language === 'en') {
+        await execute('UPDATE users SET language = ? WHERE id = ?', [body.language, user.id]);
+        user.language = body.language;
+      }
+      return settingsView(user);
+    }
+  );
+
+  app.patch<{
+    Params: { accountId: string };
+    Body: { telegramUserId: string; muted?: boolean; autoTrades?: string; autoLogins?: boolean };
+  }>('/api/telegram/bot/accounts/:accountId', { preHandler: botAuth }, async (request, reply) => {
+    const user = await linkedUser(request.body.telegramUserId);
+    if (!user) {
+      return notLinked(reply);
+    }
+    const accountId = Number(request.params.accountId);
+    const owned = await queryRows<{ id: number }[]>('SELECT id FROM user_accounts WHERE id = ? AND user_id = ? LIMIT 1', [
+      accountId,
+      user.id
+    ]);
+    if (!owned[0]) {
+      return reply.code(404).send({ message: 'Account not found' });
+    }
+    const { muted, autoTrades, autoLogins } = request.body;
+    if (typeof muted === 'boolean') {
+      await setAccountMuted(user.id, accountId, muted);
+    }
+    if (autoTrades === 'off') {
+      await execute('UPDATE user_accounts SET auto_confirm_trades = FALSE WHERE id = ?', [accountId]);
+    } else if (autoTrades === 'incoming_only' || autoTrades === 'all') {
+      await execute('UPDATE user_accounts SET auto_confirm_trades = TRUE, auto_confirm_trade_mode = ? WHERE id = ?', [
+        autoTrades,
+        accountId
+      ]);
+    }
+    if (typeof autoLogins === 'boolean') {
+      await execute('UPDATE user_accounts SET auto_confirm_logins = ? WHERE id = ?', [autoLogins, accountId]);
+    }
+    return { success: true };
   });
 };
 

@@ -4,21 +4,15 @@ import { sendApiError } from '../utils/apiErrors';
 import { requireSensitiveAuth } from '../utils/sensitiveAuth';
 import {
   approveSteamQrLogin,
-  generateSteamCode,
   listConfirmations,
   respondToConfirmation
 } from '../services/steamService';
 import type { AccountRef } from '../services/sessionStore';
 import { withAccountSession } from '../services/steamSessionManager';
-import {
-  telegramConfirmationInlineKeyboard,
-  telegramLoginCodeAlert,
-  telegramNewConfirmationText,
-  telegramNextCodeIn,
-  telegramNextSteamCode
-} from '../services/telegramCopy';
 import { wsHub } from '../services/wsHub';
-import { sendTelegramMessage } from '../services/telegramService';
+import { finishResolvedCards } from '../services/confirmationCards';
+import { notifyRequest } from '../services/confirmationNotifier';
+import { storeTradeDetails } from '../services/tradeDetailsService';
 import { createUserNotification } from '../services/webhookService';
 import { expireStalePendingByKind } from '../services/confirmationCache';
 
@@ -53,67 +47,6 @@ function accountRef(account: AccountBundle): AccountRef {
 
 function accountNotFound(reply: FastifyReply) {
   return reply.code(404).send({ message: 'Account not found' });
-}
-
-function resolveCodeTtlSec(nowSec: number): number {
-  return 30 - (nowSec % 30) || 30;
-}
-
-async function sendLoginCodeAlert(params: {
-  telegramUserId: string | number;
-  language: string | null | undefined;
-  cacheId: number;
-  alias: string;
-  steamid: string;
-  confirmationId: string;
-  headline: string;
-  summary: string;
-  sharedSecret: string;
-}): Promise<void> {
-  const nowSec = Math.floor(Date.now() / 1000);
-  const ttlSec = resolveCodeTtlSec(nowSec);
-  const currentCode = generateSteamCode(params.sharedSecret);
-
-  if (ttlSec < 15) {
-    await sendTelegramMessage(
-      params.telegramUserId,
-      `${telegramLoginCodeAlert(params.language, {
-        alias: params.alias,
-        steamid: params.steamid,
-        confirmationId: params.confirmationId,
-        headline: params.headline,
-        summary: params.summary,
-        code: currentCode,
-        validForSec: ttlSec
-      })}\n${telegramNextCodeIn(params.language, ttlSec)}`,
-      {
-        inlineKeyboard: telegramConfirmationInlineKeyboard(params.language, 'login', params.cacheId)
-      }
-    );
-
-    void sendTelegramMessage(
-      params.telegramUserId,
-      () => telegramNextSteamCode(params.language, params.alias, generateSteamCode(params.sharedSecret)),
-      { delayMs: (ttlSec + 1) * 1000 }
-    );
-    return;
-  }
-
-  await sendTelegramMessage(
-    params.telegramUserId,
-    telegramLoginCodeAlert(params.language, {
-      alias: params.alias,
-      steamid: params.steamid,
-      confirmationId: params.confirmationId,
-      headline: params.headline,
-      summary: params.summary,
-      code: currentCode,
-      validForSec: ttlSec
-    }),
-    {
-      inlineKeyboard: telegramConfirmationInlineKeyboard(params.language, 'login', params.cacheId)
-    }
-  );
 }
 
 /** Also sweeps rows stuck in 'processing' (a bot callback that died mid-claim). */
@@ -178,7 +111,7 @@ async function respondToSteamConfirmation(
     const status = accept ? 'confirmed' : 'rejected';
     await execute(
       `UPDATE confirmations_cache
-       SET status = ?, updated_at = UTC_TIMESTAMP()
+       SET status = ?, resolved_by = 'web', updated_at = UTC_TIMESTAMP()
        WHERE account_id = ? AND confirmation_id = ?`,
       [status, accountId, confirmationId]
     );
@@ -188,6 +121,7 @@ async function respondToSteamConfirmation(
       [request.user.id, accountId, kind, confirmationId, accept ? 'confirm' : 'reject']
     );
 
+    void finishResolvedCards();
     wsHub.sendToUser(request.user.id, `${kind}:${status}`, { accountId, confirmationId });
     return { success: true };
   } catch (error) {
@@ -279,6 +213,9 @@ const steamRoutes: FastifyPluginAsync = async (app) => {
               [conf.nonce, conf.headline, conf.summary, accountId, conf.id]
             );
           } else {
+            await withAccountSession(accountRef(account), (ctx) => storeTradeDetails(ctx, conf, Number(inserted.insertId)), {
+              source: 'web'
+            }).catch(() => null);
             await createUserNotification(request.user.id, 'trade', {
               accountId,
               accountAlias: account.alias,
@@ -369,31 +306,24 @@ const steamRoutes: FastifyPluginAsync = async (app) => {
             });
 
             if (account.telegram_user_id) {
-              if (account.telegram_notify_login_codes) {
-                await sendLoginCodeAlert({
+              await notifyRequest(
+                {
+                  userId: account.user_id,
+                  accountId,
                   telegramUserId: account.telegram_user_id,
-                  language: account.language,
+                  language: account.language
+                },
+                {
                   cacheId: Number(inserted.insertId),
                   alias: account.alias,
-                  steamid: ma.Session?.SteamID ?? ma.steamid ?? 'unknown',
-                  confirmationId: conf.id,
+                  kind: 'login',
                   headline: conf.headline,
                   summary: conf.summary,
-                  sharedSecret: ma.shared_secret
-                });
-              } else {
-                await sendTelegramMessage(
-                  account.telegram_user_id,
-                  telegramNewConfirmationText(account.language, 'login', account.alias, conf.headline),
-                  {
-                    inlineKeyboard: telegramConfirmationInlineKeyboard(
-                      account.language,
-                      'login',
-                      Number(inserted.insertId)
-                    )
-                  }
-                );
-              }
+                  details: null
+                },
+                ma,
+                Boolean(account.telegram_notify_login_codes)
+              );
             }
           }
         }

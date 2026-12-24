@@ -210,7 +210,7 @@ function resolveSteamId(ma: MaFile, session: SteamSessionState | null): string {
   return steamid;
 }
 
-function resolveAccessToken(ma: MaFile, session: SteamSessionState | null): string | undefined {
+export function resolveAccessToken(ma: MaFile, session: SteamSessionState | null): string | undefined {
   return (
     session?.oauthToken ??
     accessTokenFromCookieToken(session?.steamLoginSecure) ??

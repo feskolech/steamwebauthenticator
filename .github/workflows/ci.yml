@@ -79,6 +79,21 @@ jobs:
       - run: npm ci
       - run: npm audit --omit=dev --audit-level=high
 
+  bot:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: bot
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: bot/requirements.txt
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest tests -q
+
   install-script:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -97,6 +112,36 @@ jobs:
           get https://steam.localhost/api/admin/settings | jq -e '.registrationEnabled == false'
           test "$(curl -sk --resolve steam.localhost:443:127.0.0.1 -o /dev/null -w '%{http_code}' https://steam.localhost/api/telegram/bot/accounts/1)" = 404
           test "$(stat -c %a .env)" = 600
+      - name: Bot screens work with the real backend and database
+        run: |
+          get() { curl -fsSk --resolve steam.localhost:443:127.0.0.1 -c jar -b jar "$@"; }
+          sql() { docker compose exec -T mysql sh -c 'MYSQL_PWD=$MYSQL_PASSWORD exec mysql -N -u$MYSQL_USER $MYSQL_DATABASE'; }
+          echo '{"account_name":"smoke","shared_secret":"MTIzNDU2Nzg5MDEyMzQ1Njc4OTA=","identity_secret":"MTIzNDU2Nzg5MDEyMzQ1Njc4OTA=","steamid":"76561198000000001"}' > smoke.maFile
+          csrf=$(get https://steam.localhost/api/auth/csrf | jq -r .csrfToken)
+          get https://steam.localhost/api/accounts/import -H "csrf-token: $csrf" -F alias=smoke -F file=@smoke.maFile
+          sql <<'SQL'
+          UPDATE users SET telegram_user_id = 777;
+          INSERT INTO confirmations_cache (account_id, confirmation_id, nonce, kind, headline, summary, details_json, created_at)
+          SELECT a.id, r.cid, 'n', r.kind, r.headline, r.summary, r.details, UTC_TIMESTAMP() + INTERVAL r.n SECOND FROM user_accounts a JOIN (
+            SELECT 1 n, 'c1' cid, 'trade' kind, 'Dimon' headline, 'x' summary,
+              '{"give":[{"name":"AK-47 | Redline","color":null,"amount":1}],"receive":[{"name":"AWP | Asiimov","color":null,"amount":1}]}' details
+            UNION ALL SELECT 2, 'c2', 'login', 'Steam sign-in request from PC', 'IP: 1.2.3.4 | Location: X | Platform: 1', NULL
+            UNION ALL SELECT 3, 'c3', 'trade', 'Selling for $1', 'Case', NULL
+            UNION ALL SELECT 4, 'c4', 'trade', 'Stranger', 'You will receive nothing', NULL) r;
+          INSERT INTO telegram_messages (chat_id, message_id, confirmation_cache_id)
+            SELECT 777, id, id FROM confirmations_cache;
+          SQL
+          docker compose exec -T -e PYTHONPATH=/app telegram-bot python - < .github/scripts/bot-api-smoke.py
+      - name: A database from before the inline bot is upgraded
+        run: |
+          sql() { docker compose exec -T mysql sh -c 'MYSQL_PWD=$MYSQL_PASSWORD exec mysql -N -u$MYSQL_USER $MYSQL_DATABASE'; }
+          echo 'DROP TABLE telegram_messages, telegram_account_mutes, telegram_notification_settings;
+                ALTER TABLE confirmations_cache DROP COLUMN details_json, DROP COLUMN resolved_by;' | sql
+          docker compose restart backend
+          docker compose up -d --wait --wait-timeout 120
+          docker compose exec -T -e PYTHONPATH=/app telegram-bot python -c \
+            'import asyncio; from app import api; print(asyncio.run(api.inbox(777))["items"][0]["text"])'
+          if docker compose logs --since 2m backend | grep -E "Failed to finish Telegram cards|ER_"; then exit 1; fi
       - name: Running it again keeps the secrets and the account
         run: |
           before=$(sha256sum .env)
