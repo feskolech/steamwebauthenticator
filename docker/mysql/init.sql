@@ -187,6 +187,7 @@ CREATE TABLE IF NOT EXISTS confirmations_cache (
   summary TEXT NULL,
   status ENUM('pending', 'confirmed', 'rejected', 'expired', 'processing') NOT NULL DEFAULT 'pending',
   details_json JSON NULL,
+  icon_url VARCHAR(512) NULL,
   resolved_by VARCHAR(16) NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,

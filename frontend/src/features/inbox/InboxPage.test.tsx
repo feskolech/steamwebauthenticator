@@ -89,6 +89,29 @@ describe('InboxPage', () => {
     expect(await within(details()).findByText('Inbox is empty')).toBeTruthy();
   });
 
+  it('shows both sides of a trade, and a placeholder when a picture fails', async () => {
+    api.steamApi.queue.mockResolvedValue({
+      items: [
+        request('1', {
+          oneSided: false,
+          details: {
+            give: [{ name: 'AK-47 | Redline', color: 'D2D2D2', amount: 2, icon: 'https://community.cloudflare.steamstatic.com/x' }],
+            receive: [{ name: 'AWP | Asiimov', color: null, amount: 1, icon: null }]
+          }
+        })
+      ]
+    });
+    renderApp(<InboxPage />, '/inbox');
+    expect(await within(list()).findByText('AK-47 | Redline ×2 → AWP | Asiimov')).toBeTruthy();
+    const pane = within(details());
+    expect(pane.getByText('You give')).toBeTruthy();
+    expect(pane.getByText('×2')).toBeTruthy();
+    expect(pane.getByText('AWP | Asiimov')).toBeTruthy();
+    const picture = details().querySelector('li img')!;
+    fireEvent.error(picture);
+    expect(details().querySelector('li img')).toBeNull();
+  });
+
   it('approve all skips sign-ins and one-sided trades', async () => {
     api.accountApi.list.mockResolvedValue({ items: [account(), account({ id: 2, alias: 'alt' })] });
     api.steamApi.queue.mockImplementation(async (id: number) => ({

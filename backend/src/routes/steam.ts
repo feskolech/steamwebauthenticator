@@ -12,7 +12,7 @@ import { withAccountSession } from '../services/steamSessionManager';
 import { wsHub } from '../services/wsHub';
 import { finishResolvedCards } from '../services/confirmationCards';
 import { notifyRequest } from '../services/confirmationNotifier';
-import { storeTradeDetails } from '../services/tradeDetailsService';
+import { isOneSided, readDetails, storeTradeDetails } from '../services/tradeDetailsService';
 import { createUserNotification } from '../services/webhookService';
 import { expireStalePendingByKind } from '../services/confirmationCache';
 
@@ -200,9 +200,9 @@ const steamRoutes: FastifyPluginAsync = async (app) => {
 
         for (const conf of trades) {
           const inserted = await execute(
-            `INSERT IGNORE INTO confirmations_cache (account_id, confirmation_id, nonce, kind, headline, summary, status)
-             VALUES (?, ?, ?, 'trade', ?, ?, 'pending')`,
-            [accountId, conf.id, conf.nonce, conf.headline, conf.summary]
+            `INSERT IGNORE INTO confirmations_cache (account_id, confirmation_id, nonce, kind, headline, summary, icon_url, status)
+             VALUES (?, ?, ?, 'trade', ?, ?, ?, 'pending')`,
+            [accountId, conf.id, conf.nonce, conf.headline, conf.summary, conf.icon ?? null]
           );
 
           if (inserted.affectedRows === 0) {
@@ -382,8 +382,8 @@ const steamRoutes: FastifyPluginAsync = async (app) => {
 
       await expireOldPending(accountId);
 
-      const items = await queryRows<any[]>(
-        `SELECT confirmation_id, nonce, kind, headline, summary, status, created_at, updated_at
+      const rows = await queryRows<any[]>(
+        `SELECT confirmation_id, nonce, kind, headline, summary, details_json, icon_url, status, created_at, updated_at
          FROM confirmations_cache
          WHERE account_id = ?
            AND status = 'pending'
@@ -392,7 +392,12 @@ const steamRoutes: FastifyPluginAsync = async (app) => {
         [accountId]
       );
 
-      return { items };
+      return {
+        items: rows.map(({ details_json: stored, icon_url: icon, ...item }) => {
+          const details = readDetails(stored);
+          return { ...item, details, icon: icon ?? null, oneSided: isOneSided({ ...item, details }) };
+        })
+      };
     }
   );
 };

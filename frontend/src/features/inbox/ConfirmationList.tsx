@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { inboxKey } from '../../lib/queries';
 import { useTimeAgo } from '../../lib/time';
 import type { InboxItem } from '../../types';
-import { givesForNothing, kindOf, parseLogin, type InboxKind } from './parse';
+import { givesForNothing, itemNames, kindOf, parseLogin, type InboxKind } from './parse';
 
 export const KIND_ICON = { trade: ArrowLeftRight, login: LogIn, market: Store, other: CircleHelp };
 const KIND_COLOR: Record<InboxKind, string> = { trade: 'text-info', login: 'text-warn', market: 'text-ok', other: 'text-ink2' };
@@ -57,7 +57,11 @@ function Row({ item, selected, onSelect }: { item: InboxItem; selected: boolean;
           </span>
           <span className="block truncate font-semibold">{login ? t('inbox.loginTitle') : item.headline}</span>
           <span className="block truncate text-[13px] text-ink2">
-            {login ? [login.device, login.place].filter(Boolean).join(' · ') : item.summary}
+            {login
+              ? [login.device, login.place].filter(Boolean).join(' · ')
+              : item.details
+                ? `${itemNames(item.details.give) || t('inbox.nothing')} → ${itemNames(item.details.receive) || t('inbox.nothing')}`
+                : item.summary}
           </span>
           {givesForNothing(item) && <span className="mt-1 block text-xs font-medium text-bad">{t('inbox.givesNothing')}</span>}
         </span>

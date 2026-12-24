@@ -236,9 +236,17 @@ async function pollAccount(app: FastifyInstance, account: PollAccountRow, ref: A
 
     try {
       const inserted = await execute(
-        `INSERT IGNORE INTO confirmations_cache (account_id, confirmation_id, nonce, kind, headline, summary, status)
-         VALUES (?, ?, ?, ?, ?, ?, 'pending')`,
-        [account.id, confirmation.id, confirmation.nonce, kind, confirmation.headline, confirmation.summary]
+        `INSERT IGNORE INTO confirmations_cache (account_id, confirmation_id, nonce, kind, headline, summary, icon_url, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')`,
+        [
+          account.id,
+          confirmation.id,
+          confirmation.nonce,
+          kind,
+          confirmation.headline,
+          confirmation.summary,
+          confirmation.icon ?? null
+        ]
       );
 
       if (inserted.affectedRows > 0) {

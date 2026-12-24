@@ -3,6 +3,7 @@ jest.mock('../src/db/pool', () => ({ queryRows: jest.fn(), execute: jest.fn() })
 
 import axios from 'axios';
 import { execute } from '../src/db/pool';
+import { steamImageUrl } from '../src/services/steamService';
 import { fetchTradeDetails, isOneSided, parseTradeOffer, storeTradeDetails } from '../src/services/tradeDetailsService';
 
 const ctx = { ma: { account_name: 'a', shared_secret: 's', identity_secret: 'i' }, session: { oauthToken: 'TOKEN' } } as never;
@@ -17,14 +18,14 @@ const offer = {
       items_to_receive: [{ classid: '2', instanceid: '5', amount: '1' }]
     },
     descriptions: [
-      { classid: '1', instanceid: '0', market_hash_name: 'AK-47 | Redline (Field-Tested)', name_color: 'D2D2D2' },
-      { classid: '2', instanceid: '5', market_hash_name: 'AWP | Asiimov (Field-Tested)', name_color: 'CF6A32' }
+      { classid: '1', instanceid: '0', market_hash_name: 'AK-47 | Redline (Field-Tested)', name_color: 'D2D2D2', icon_url: 'abc-DEF_1' },
+      { classid: '2', instanceid: '5', market_hash_name: 'AWP | Asiimov (Field-Tested)', name_color: 'red;}', icon_url: '../../evil?x=' }
     ]
   }
 };
 const parsed = {
-  give: [{ name: 'AK-47 | Redline (Field-Tested)', color: 'D2D2D2', amount: 2 }],
-  receive: [{ name: 'AWP | Asiimov (Field-Tested)', color: 'CF6A32', amount: 1 }]
+  give: [{ name: 'AK-47 | Redline (Field-Tested)', color: 'D2D2D2', amount: 2, icon: 'https://community.cloudflare.steamstatic.com/economy/image/abc-DEF_1/128fx128f' }],
+  receive: [{ name: 'AWP | Asiimov (Field-Tested)', color: null, amount: 1, icon: null }]
 };
 const get = axios.get as jest.Mock;
 
@@ -45,6 +46,21 @@ describe('trade details', () => {
     expect(parseTradeOffer({ response: { offer: { items_to_give: [{ classid: '9' }] } } })).toBeNull();
     expect(error).not.toHaveBeenCalled(); // the error would carry the access token
     error.mockRestore();
+  });
+
+  it('passes on pictures from Steam hosts only', () => {
+    const good = 'https://community.cloudflare.steamstatic.com/economy/image/abc/96fx96f';
+    expect(steamImageUrl(good)).toBe(good);
+    for (const bad of [
+      'http://community.steamstatic.com/a.png',
+      'https://steamstatic.com.evil.example/a.png',
+      'https://evilsteamstatic.com/a.png',
+      'javascript:alert(1)',
+      '',
+      null
+    ]) {
+      expect(steamImageUrl(bad)).toBeUndefined();
+    }
   });
 
   it('stores trades but does not ask Steam about market listings', async () => {

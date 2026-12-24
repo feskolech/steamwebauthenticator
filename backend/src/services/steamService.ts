@@ -29,6 +29,8 @@ export type SteamConfirmation = {
   nonce: string;
   type: 'trade' | 'login' | 'other';
   creatorId?: string;
+  /** Picture Steam shows next to the request: the item of a listing, the partner's avatar of a trade. */
+  icon?: string;
   headline: string;
   summary: string;
 };
@@ -462,6 +464,21 @@ function normalizeLegacyKind(rawItem: any): 'trade' | 'login' | 'other' {
   return 'other';
 }
 
+const STEAM_IMAGE_HOSTS = /(^|\.)(steamstatic\.com|steamcommunity\.com|steamusercontent\.com|akamaihd\.net)$/;
+
+/** Only pictures from Steam's own hosts are ever passed on to a browser. */
+export function steamImageUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 512) {
+    return undefined;
+  }
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && STEAM_IMAGE_HOSTS.test(url.hostname) ? url.toString() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function normalizeLegacySummary(rawSummary: unknown): string {
   if (Array.isArray(rawSummary)) {
     return rawSummary
@@ -665,6 +682,7 @@ async function listLegacyMobileConfirmations(
         nonce: String(item.nonce),
         type: normalizeLegacyKind(item),
         creatorId: item.creator_id ? String(item.creator_id) : undefined,
+        icon: steamImageUrl(item.icon),
         headline: String(item.headline ?? item.type_name ?? ''),
         summary: normalizeLegacySummary(item.summary)
       }));

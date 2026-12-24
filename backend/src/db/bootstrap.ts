@@ -319,6 +319,9 @@ async function ensureSchemaUpgrades(): Promise<void> {
   if (!(await hasColumn('confirmations_cache', 'details_json'))) {
     await execute('ALTER TABLE confirmations_cache ADD COLUMN details_json JSON NULL AFTER status');
   }
+  if (!(await hasColumn('confirmations_cache', 'icon_url'))) {
+    await execute('ALTER TABLE confirmations_cache ADD COLUMN icon_url VARCHAR(512) NULL AFTER details_json');
+  }
   if (!(await hasColumn('confirmations_cache', 'resolved_by'))) {
     await execute('ALTER TABLE confirmations_cache ADD COLUMN resolved_by VARCHAR(16) NULL AFTER details_json');
   }

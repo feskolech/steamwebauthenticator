@@ -109,6 +109,10 @@ export type NotificationItem = {
   createdAt: string;
 };
 
+export type TradeItem = { name: string; color: string | null; amount: number; icon?: string | null };
+
+export type TradeDetails = { give: TradeItem[]; receive: TradeItem[] };
+
 export type ConfirmationQueueItem = {
   confirmation_id: string;
   nonce: string;
@@ -116,6 +120,11 @@ export type ConfirmationQueueItem = {
   headline: string;
   summary: string;
   status: string;
+  /** What is traded, when Steam tells. */
+  details?: TradeDetails | null;
+  /** The listed item, or the trade partner's avatar. */
+  icon?: string | null;
+  oneSided?: boolean;
   created_at: string;
   updated_at: string;
 };

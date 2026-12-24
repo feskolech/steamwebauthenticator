@@ -3,13 +3,18 @@ import { execute } from '../db/pool';
 import { resolveAccessToken, type SteamConfirmation } from './steamService';
 import type { SessionContext } from './steamSessionManager';
 
-export type TradeItem = { name: string; color: string | null; amount: number };
+export type TradeItem = { name: string; color: string | null; amount: number; icon?: string | null };
 export type TradeDetails = { give: TradeItem[]; receive: TradeItem[] };
 
 type RawAsset = { classid?: unknown; instanceid?: unknown; amount?: unknown };
-type RawDescription = RawAsset & { market_hash_name?: unknown; name?: unknown; name_color?: unknown };
+type RawDescription = RawAsset & { market_hash_name?: unknown; name?: unknown; name_color?: unknown; icon_url?: unknown };
 
 const TIMEOUT_MS = 6000;
+const ICON_BASE = 'https://community.cloudflare.steamstatic.com/economy/image';
+
+function itemIcon(path: unknown): string | null {
+  return typeof path === 'string' && /^[\w-]{1,400}$/.test(path) ? `${ICON_BASE}/${path}/128fx128f` : null;
+}
 
 /** Market listings are stored as `trade` too; only Steam's headline tells them apart. */
 export function isMarketListing(kind: string, headline: string): boolean {
@@ -55,8 +60,8 @@ export function parseTradeOffer(body: unknown): TradeDetails | null {
       if (known) {
         known.amount += amount;
       } else {
-        const color = typeof description?.name_color === 'string' && description.name_color ? description.name_color : null;
-        items.set(name, { name, color, amount });
+        const color = /^[0-9a-f]{6}$/i.test(String(description?.name_color)) ? String(description?.name_color) : null;
+        items.set(name, { name, color, amount, icon: itemIcon(description?.icon_url) });
       }
     }
     return [...items.values()];

@@ -7,6 +7,7 @@ import { useDateTime } from '../../lib/time';
 import type { InboxItem } from '../../types';
 import { KIND_ICON } from './ConfirmationList';
 import { givesForNothing, kindOf, parseLogin } from './parse';
+import { ItemPicture, TradeItems } from './TradeItems';
 
 type Props = {
   item: InboxItem;
@@ -39,6 +40,17 @@ export function ConfirmationDetail({ item, position, onDecide, onBack }: Props) 
           <Icon size={15} />
           {item.accountAlias} · {t(`inbox.kind.${kind}`)}
         </p>
+        {kind === 'trade' && item.icon && (
+          <img
+            src={item.icon}
+            alt=""
+            referrerPolicy="no-referrer"
+            onError={(event) => {
+              event.currentTarget.style.display = 'none';
+            }}
+            className="float-right ml-3 mt-1 h-12 w-12 rounded-lg object-cover"
+          />
+        )}
         <h1 className="mt-1.5 break-words text-[22px] font-semibold leading-tight tracking-tight md:text-2xl">
           {login ? t('inbox.loginHeading', { alias: item.accountAlias }) : item.headline}
         </h1>
@@ -55,10 +67,20 @@ export function ConfirmationDetail({ item, position, onDecide, onBack }: Props) 
                 [t('inbox.time'), dateTime(item.created_at)]
               ]}
             />
+          ) : item.details ? (
+            <>
+              <TradeItems details={item.details} />
+              <p className="mt-3 text-[13px] text-mute">{dateTime(item.created_at)}</p>
+            </>
           ) : (
             <div className="overflow-hidden rounded-xl border border-line bg-panel">
               {/* Shown whole: skin names contain " | " themselves, so splitting on it would cut them in half. */}
-              {item.summary && <p className="border-b border-line px-4 py-3 text-base">{item.summary}</p>}
+              {(item.summary || kind === 'market') && (
+                <div className="flex items-center gap-4 border-b border-line px-4 py-3">
+                  {kind === 'market' && <ItemPicture src={item.icon} className="h-20 w-24" />}
+                  <p className="min-w-0 break-words text-base">{item.summary}</p>
+                </div>
+              )}
               <p className="px-4 py-3 text-[13px] text-mute">{dateTime(item.created_at)}</p>
             </div>
           )}

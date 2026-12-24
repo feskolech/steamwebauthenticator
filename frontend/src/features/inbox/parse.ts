@@ -1,4 +1,4 @@
-import type { InboxItem } from '../../types';
+import type { InboxItem, TradeItem } from '../../types';
 
 export type InboxKind = 'trade' | 'login' | 'market' | 'other';
 
@@ -52,5 +52,9 @@ export function parseLogin(item: Pick<InboxItem, 'headline' | 'summary'>): Login
   };
 }
 
-export const givesForNothing = (item: Pick<InboxItem, 'kind' | 'headline' | 'summary'>): boolean =>
-  kindOf(item) === 'trade' && /receive nothing|nothing in return|ничего не получ/i.test(item.summary);
+/** "AK-47, Gloves ×2" for one side of a trade. */
+export const itemNames = (items: TradeItem[]): string =>
+  items.map((item) => item.name + (item.amount > 1 ? ` ×${item.amount}` : '')).join(', ');
+
+export const givesForNothing = (item: Pick<InboxItem, 'kind' | 'headline' | 'summary' | 'oneSided'>): boolean =>
+  item.oneSided ?? (kindOf(item) === 'trade' && /receive nothing|nothing in return|ничего не получ/i.test(item.summary));

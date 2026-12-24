@@ -131,12 +131,13 @@ jobs:
           INSERT INTO telegram_messages (chat_id, message_id, confirmation_cache_id)
             SELECT 777, id, id FROM confirmations_cache;
           SQL
+          get https://steam.localhost/api/steamauth/1/queue | jq -e '[.items[] | select(.confirmation_id == "c1")][0].details.receive[0].name == "AWP | Asiimov" and ([.items[] | select(.oneSided)] | length == 1)'
           docker compose exec -T -e PYTHONPATH=/app telegram-bot python - < .github/scripts/bot-api-smoke.py
       - name: A database from before the inline bot is upgraded
         run: |
           sql() { docker compose exec -T mysql sh -c 'MYSQL_PWD=$MYSQL_PASSWORD exec mysql -N -u$MYSQL_USER $MYSQL_DATABASE'; }
           echo 'DROP TABLE telegram_messages, telegram_account_mutes, telegram_notification_settings;
-                ALTER TABLE confirmations_cache DROP COLUMN details_json, DROP COLUMN resolved_by;' | sql
+                ALTER TABLE confirmations_cache DROP COLUMN details_json, DROP COLUMN icon_url, DROP COLUMN resolved_by;' | sql
           docker compose restart backend
           docker compose up -d --wait --wait-timeout 120
           docker compose exec -T -e PYTHONPATH=/app telegram-bot python -c \

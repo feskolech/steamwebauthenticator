@@ -58,6 +58,9 @@ describe('request parsing', () => {
   it('flags one-sided trades', () => {
     expect(givesForNothing({ kind: 'trade', headline: 'X', summary: 'Knife | You will receive nothing' })).toBe(true);
     expect(givesForNothing({ kind: 'trade', headline: 'X', summary: 'Knife | Gloves' })).toBe(false);
+    // The server knows the real items, so its answer wins over the text.
+    expect(givesForNothing({ kind: 'trade', headline: 'X', summary: 'You will receive nothing', oneSided: false })).toBe(false);
+    expect(givesForNothing({ kind: 'trade', headline: 'X', summary: '', oneSided: true })).toBe(true);
   });
 });
 

@@ -17,7 +17,12 @@ describe('steam queue route', () => {
 
     queryRowsMock
       .mockResolvedValueOnce([{ id: 1 }] as never)
-      .mockResolvedValueOnce([] as never);
+      .mockResolvedValueOnce([
+        {
+          confirmation_id: '1', nonce: 'n', kind: 'trade', headline: 'Dimon', summary: 's', status: 'pending', icon_url: null,
+          details_json: '{"give":[{"name":"AK-47","color":null,"amount":1}],"receive":[]}'
+        }
+      ] as never);
     executeMock.mockResolvedValue({ affectedRows: 0 } as never);
 
     const app = await buildApp();
@@ -32,6 +37,7 @@ describe('steam queue route', () => {
     });
 
     expect(response.statusCode).toBe(200);
+    expect(response.json().items[0]).toMatchObject({ details: { give: [{ name: 'AK-47' }], receive: [] }, icon: null, oneSided: true });
     expect(queryRowsMock).toHaveBeenNthCalledWith(
       2,
       expect.stringContaining("AND status = 'pending'"),
