@@ -15,6 +15,8 @@ const TOTP_WINDOW_MARGIN_MS = 1_000;
  * guard-code retry wait: it must cover our auth wait plus one TOTP window. Must be set before start*().
  */
 const LIBRARY_LOGIN_TIMEOUT_MS = AUTH_TIMEOUT_MS + TOTP_WINDOW_MS + 5_000;
+/** Steam restricted an account after a sign-in that was requested and approved within the same second. */
+const SELF_APPROVE_DELAY_MS = 8_000;
 const GUARD_TYPE_DEVICE_CODE = 3;
 const ERESULT_INVALID_PASSWORD = 5;
 const ERESULT_RATE_LIMIT_EXCEEDED = 84;
@@ -187,12 +189,18 @@ export async function loginMobile(params: {
 export async function loginMobileWithoutPassword(params: {
   ma: MaFile;
   session: SteamSessionState | null;
+  approveDelayMs?: number;
 }): Promise<SteamSessionState> {
+  const approveDelayMs = params.approveDelayMs ?? SELF_APPROVE_DELAY_MS;
   const loginSession = new LoginSession(EAuthTokenPlatformType.MobileApp);
   loginSession.loginTimeout = LIBRARY_LOGIN_TIMEOUT_MS;
   const waitForAuthentication = trackAuthentication(loginSession);
   try {
     await loginSession.startWithQR();
+    if (approveDelayMs > 0) {
+      await sleep(approveDelayMs);
+    }
+    // Read after the pause: Steam may rotate the client id while the QR login is pending.
     const { clientId, version } = loginSession._startSessionResponse ?? {};
     if (!clientId || !version) {
       throw new Error('Steam did not return a QR login session');

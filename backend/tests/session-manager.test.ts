@@ -200,6 +200,32 @@ describe('withAccountSession', () => {
     expect(health?.failCount).toBe(1);
   });
 
+  it('repeated needauth after successful refreshes builds up back-off and reaches attention', async () => {
+    useStore({ token: 'old' });
+    (refreshSteamSession as jest.Mock).mockResolvedValue({ token: 'new' });
+    health = {
+      status: 'ok', reason: null, failCount: 2, firstFailAt: new Date(Date.now() - 20 * 60_000), nextPollAt: null,
+      lastOkAt: null, lastErrorAt: new Date(), notifiedStatus: null
+    };
+    const fn = jest.fn().mockRejectedValue(new Error('Steam session expired'));
+    await expect(withAccountSession(ref, fn)).rejects.toThrow('Steam session expired');
+    expect(health?.failCount).toBe(3);
+    expect(health?.status).toBe('attention');
+    expect(health?.reason).toBe('steam_unavailable');
+  });
+
+  it('an unrelated failure after a successful refresh still clears a broken status', async () => {
+    useStore({ token: 'old', stale: true });
+    (refreshSteamSession as jest.Mock).mockResolvedValue({ token: 'new' });
+    health = {
+      status: 'broken', reason: 'revoked', failCount: 4, firstFailAt: new Date(), nextPollAt: null,
+      lastOkAt: null, lastErrorAt: new Date(), notifiedStatus: null
+    };
+    await expect(withAccountSession(ref, async () => { throw new Error('network down'); })).rejects.toThrow('network down');
+    expect(health?.status).toBe('ok');
+    expect(health?.failCount).toBe(1);
+  });
+
   it('busy and client-side errors from fn do not touch health', async () => {
     const { SessionBusyError } = jest.requireActual('../src/utils/accountLock');
     const { ApiError } = jest.requireActual('../src/utils/apiErrors');

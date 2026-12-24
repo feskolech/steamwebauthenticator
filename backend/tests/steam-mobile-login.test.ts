@@ -184,13 +184,41 @@ describe('loginMobile library timeout', () => {
     });
     await loginMobileWithoutPassword({
       ma: { account_name: 'main', shared_secret: 's', identity_secret: 'i' },
-      session: { steamid: '76561198000000001', oauthToken: 'web' }
+      session: { steamid: '76561198000000001', oauthToken: 'web' },
+      approveDelayMs: 0
     });
     expect(timeoutAtStart).toBeGreaterThan(30_000);
   });
 });
 
 describe('loginMobileWithoutPassword', () => {
+  it('waits 8 s before approving and uses the client id that is current by then', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      (respondToConfirmation as jest.Mock).mockReset().mockImplementation(async () => {
+        authenticateSoon(FakeLoginSession.instances[0]);
+        return true;
+      });
+      FakeLoginSession.behavior.startWithQR = (self: any) => {
+        self._startSessionResponse = { clientId: '1', version: 1 };
+        return { actionRequired: true };
+      };
+      const promise = loginMobileWithoutPassword({
+        ma: { account_name: 'main', shared_secret: 's', identity_secret: 'i' },
+        session: { steamid: '76561198000000001', oauthToken: 'web' }
+      });
+      await jest.advanceTimersByTimeAsync(7_900);
+      expect(respondToConfirmation).not.toHaveBeenCalled();
+      FakeLoginSession.instances[0]._startSessionResponse.clientId = '2';
+      await jest.advanceTimersByTimeAsync(200);
+      await promise;
+      expect(respondToConfirmation).toHaveBeenCalledTimes(1);
+      expect(respondToConfirmation).toHaveBeenCalledWith(expect.objectContaining({ confirmationId: 'auth:2' }));
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('approves its own QR session with the current session (proven passwordless method)', async () => {
     FakeLoginSession.behavior.startWithQR = (self: any) => {
       self._startSessionResponse = { clientId: '998877', version: 2 };
@@ -203,7 +231,7 @@ describe('loginMobileWithoutPassword', () => {
     const ma = { account_name: 'main', shared_secret: 's', identity_secret: 'i', steamid: '76561198000000001' };
     const current = { steamid: '76561198000000001', oauthToken: 'web-access', steamLoginSecure: 'x', sessionid: 'y' };
 
-    const session = await loginMobileWithoutPassword({ ma, session: current });
+    const session = await loginMobileWithoutPassword({ ma, session: current, approveDelayMs: 0 });
 
     expect(FakeLoginSession.instances[0].platform).toBe(MOBILE_APP);
     expect(respondToConfirmation).toHaveBeenCalledWith({
@@ -235,7 +263,8 @@ describe('web cookie timeout', () => {
     });
     const settled = loginMobileWithoutPassword({
       ma: { account_name: 'main', shared_secret: 's', identity_secret: 'i' },
-      session: { steamid: '76561198000000001', oauthToken: 'web' }
+      session: { steamid: '76561198000000001', oauthToken: 'web' },
+      approveDelayMs: 0
     }).then(
       () => new Error('expected a timeout'),
       (error: unknown) => error as Error

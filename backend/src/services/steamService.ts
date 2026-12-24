@@ -725,7 +725,8 @@ async function listAuthSessionConfirmations(
         info = await authClient.getAuthSessionInfo(accessToken, { clientId });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        if (message.includes('FileNotFound')) {
+        // Gone or expired requests stay listed for a while; one of them must not fail the whole poll.
+        if (message.includes('FileNotFound') || message === 'Expired') {
           continue;
         }
         throw error;

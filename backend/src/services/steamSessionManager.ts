@@ -162,7 +162,16 @@ export async function withAccountSession<T>(
         session = latest.session;
         version = latest.version;
       }
-      await recordHealth(ref, successEvent(ma, session), source);
+    };
+
+    // A refresh only counts as success once Steam accepts the new session: if it still answers
+    // "session expired", the failure streak must keep growing so that polling backs off.
+    const fail = async (error: unknown): Promise<never> => {
+      if (refreshed && !isSteamSessionExpiredError(error)) {
+        await recordHealth(ref, successEvent(ma, session), source);
+      }
+      await recordFnFailure(ref, error, source);
+      throw error;
     };
 
     if (sessionNeedsRefresh(ma, session)) {
@@ -174,19 +183,19 @@ export async function withAccountSession<T>(
       result = await fn({ ma, session });
     } catch (error) {
       if (refreshed || !isSteamSessionExpiredError(error)) {
-        await recordFnFailure(ref, error, source);
-        throw error;
+        return fail(error);
       }
       await refresh();
       try {
         result = await fn({ ma, session });
       } catch (retryError) {
-        await recordFnFailure(ref, retryError, source);
-        throw retryError;
+        return fail(retryError);
       }
     }
 
-    if (!refreshed) {
+    if (refreshed) {
+      await recordHealth(ref, successEvent(ma, session), source);
+    } else {
       await recordRecoveryIfNeeded(ref, ma, session, source);
     }
     return result;
