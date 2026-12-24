@@ -11,10 +11,74 @@ Russian version: `readme_ru.md`
 - Bot: Aiogram (single Telegram bot for all users)
 - License: MIT
 
-## Production install on VPS
+## Screenshots
+
+The data is made up.
+
+**Inbox: trades, sign-ins and market listings in one list**
+
+![Inbox: trades, sign-ins and market listings in one list](docs/screenshots/en/inbox.png)
+
+**QR sign-in on another device**
+
+![QR sign-in on another device](docs/screenshots/en/qr.png)
+
+**Account: session health, auto-approval, code**
+
+![Account: session health, auto-approval, code](docs/screenshots/en/account.png)
+
+**Activity log**
+
+![Activity log](docs/screenshots/en/activity.png)
+
+**On a phone**
+
+<p>
+  <img src="docs/screenshots/en/mobile-inbox.png" width="260" alt="On a phone: inbox">
+  <img src="docs/screenshots/en/mobile-request.png" width="260" alt="On a phone: request">
+  <img src="docs/screenshots/en/mobile-codes.png" width="260" alt="On a phone: codes">
+</p>
+
+## Quick install
+
+You need [Docker](https://docs.docker.com/get-docker/) and [Git](https://git-scm.com/downloads). The installer asks a few questions, creates all secrets, starts everything and closes public registration.
+
+**Linux or macOS**
 
 ```bash
-git clone git@github.com:feskolech/steamwebauthenticator.git
+git clone https://github.com/feskolech/steamwebauthenticator.git
+cd steamwebauthenticator
+./install.sh
+```
+
+On Linux the script offers to install Docker if it is missing.
+
+**Windows** (start Docker Desktop first)
+
+```powershell
+git clone https://github.com/feskolech/steamwebauthenticator.git
+cd steamwebauthenticator
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+It asks where the site should open:
+
+1. **Only on this computer** - `http://localhost:3100`, nothing else to set up.
+2. **On your own domain** - HTTPS certificates are obtained and renewed automatically (Caddy). The domain must point to the server, and ports 80 and 443 must be open.
+3. **Behind your own nginx or another proxy** - see the example below.
+
+**Update:** run the same script again. Settings and accounts are kept.
+
+**Backup:** keep a copy of `.env` together with a database dump. Without `ENCRYPTION_KEY` from `.env` the stored accounts cannot be decrypted.
+
+```bash
+docker compose exec -T mysql sh -c 'MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysqldump -uroot --single-transaction $MYSQL_DATABASE' > backup.sql
+```
+
+## Manual install
+
+```bash
+git clone https://github.com/feskolech/steamwebauthenticator.git
 cd steamwebauthenticator
 cp .env.example .env
 ```
@@ -58,6 +122,32 @@ Put your external Nginx/Caddy/Traefik reverse proxy in front of these ports:
 - `/` -> `http://127.0.0.1:3100`
 - `/api` -> `http://127.0.0.1:3101`
 - `/ws` -> `http://127.0.0.1:3101`
+
+```nginx
+server {
+  listen 443 ssl;
+  server_name steam.example.com;
+  # ssl_certificate and ssl_certificate_key go here
+
+  proxy_http_version 1.1;
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto https;
+
+  location /api/telegram/bot/ { return 404; }
+  location /api/ { proxy_pass http://127.0.0.1:3101; }
+  location /ws {
+    proxy_pass http://127.0.0.1:3101;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+  }
+  location / { proxy_pass http://127.0.0.1:3100; }
+}
+```
 
 Recommended production `.env` shape behind a reverse proxy:
 
@@ -152,6 +242,7 @@ Important:
 │   └── nginx/nginx.conf     # Reverse proxy example
 ├── docker-compose.yml
 ├── docker-compose.dev.yml
+├── install.sh / install.ps1  # Installers
 ├── Makefile
 ├── .env.example
 ├── README.md
@@ -184,6 +275,8 @@ Core variables:
 - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME` bot settings.
 - `BOT_API_SECRET` shared secret for the internal bot API (`x-bot-api-secret` header). Generate with `openssl rand -hex 32`. If empty, the backend falls back to the legacy `x-telegram-bot-token` check and logs a warning.
 - `STEAM_POLL_INTERVAL_SEC` auto-confirm polling interval.
+- `FRONTEND_PORT`, `BACKEND_PORT` - local ports, `3100` and `3101` by default.
+- `COMPOSE_PROFILES=https` with `DOMAIN` - built-in Caddy proxy with automatic HTTPS.
 - `TURNSTILE_ENABLED`, `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` optional Cloudflare Turnstile backend protection.
 - `VITE_TURNSTILE_SITE_KEY` frontend public site key for invisible Turnstile registration flow. It must equal `TURNSTILE_SITE_KEY`.
 
@@ -350,29 +443,6 @@ The bot calls the backend directly on the Docker network (`http://backend:3001`)
 ```nginx
 location /api/telegram/bot/ { return 404; }
 ```
-
-## Screenshots
-
-### Login
-![Login](docs/screenshots/login.png)
-
-### Dashboard
-![Dashboard](docs/screenshots/dashboard.png)
-
-### Accounts
-![Accounts](docs/screenshots/accounts.png)
-
-### Account Detail
-![Account detail](docs/screenshots/account-detail.png)
-
-### Settings
-![Settings](docs/screenshots/settings.png)
-
-### Admin
-![Admin](docs/screenshots/admin.png)
-
-### Logs
-![Logs](docs/screenshots/logs.png)
 
 ## Additional deployment notes
 

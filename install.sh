@@ -35,6 +35,7 @@ env_value() { sed -n "s/^$1=//p" .env | tail -n 1 | sed "s/^'\(.*\)'\$/\1/"; }
 
 # Everything runs inside a function: bash reads it whole, so `git pull` may safely replace this file.
 main() {
+local lang_number='' mode='' admin_email='' admin_password='' repeated='' bot_token='' bot_username=''
 printf '\nSteamGuard Web\n\n1) Русский\n2) English\n'
 ask lang_number "Language / Язык" "Language / Язык" 1
 if [ "$lang_number" = 1 ]; then LANG_CHOICE=ru; fi
@@ -162,7 +163,6 @@ done
 # ---------- Telegram ----------
 printf '\n'
 say "Telegram-бот присылает запросы и коды. Токен даёт @BotFather (команда /newbot)." "The Telegram bot sends requests and codes. Get a token from @BotFather (/newbot)."
-bot_username=''
 while :; do
   ask bot_token "Токен бота. Enter — без бота, можно добавить позже" "Bot token. Press Enter to skip, you can add it later"
   if [ -z "$bot_token" ]; then break; fi
@@ -234,6 +234,7 @@ trap - EXIT
 printf '\n'
 start_containers
 # A new site is open for registration by default; only its owner should have an account.
+# shellcheck disable=SC2016 # the variables belong to the container
 if ! echo "UPDATE global_settings SET registration_enabled = FALSE, registration_mode = 'disabled' WHERE id = 1;" |
   "${DOCKER[@]}" compose exec -T mysql sh -c 'MYSQL_PWD=$MYSQL_PASSWORD exec mysql -u$MYSQL_USER $MYSQL_DATABASE'; then
   say "ВНИМАНИЕ: регистрацию закрыть не удалось. Закройте её на сайте в разделе «Админ»." "WARNING: could not close registration. Close it on the site in Admin."

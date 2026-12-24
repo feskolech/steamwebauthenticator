@@ -11,10 +11,74 @@ English version: `README.md`
 - Бот: Aiogram (единый Telegram-бот для всех пользователей)
 - Лицензия: MIT
 
-## Установка в production на VPS
+## Скриншоты
+
+Данные на скриншотах выдуманные.
+
+**Входящие: обмены, входы и лоты маркета в одном списке**
+
+![Входящие: обмены, входы и лоты маркета в одном списке](docs/screenshots/ru/inbox.png)
+
+**Вход по QR на другом устройстве**
+
+![Вход по QR на другом устройстве](docs/screenshots/ru/qr.png)
+
+**Аккаунт: состояние сессии, автоподтверждение, код**
+
+![Аккаунт: состояние сессии, автоподтверждение, код](docs/screenshots/ru/account.png)
+
+**Журнал**
+
+![Журнал](docs/screenshots/ru/activity.png)
+
+**На телефоне**
+
+<p>
+  <img src="docs/screenshots/ru/mobile-inbox.png" width="260" alt="На телефоне: inbox">
+  <img src="docs/screenshots/ru/mobile-request.png" width="260" alt="На телефоне: request">
+  <img src="docs/screenshots/ru/mobile-codes.png" width="260" alt="На телефоне: codes">
+</p>
+
+## Быстрая установка
+
+Нужны [Docker](https://docs.docker.com/get-docker/) и [Git](https://git-scm.com/downloads). Установщик задаст несколько вопросов, сам создаст все секреты, запустит сайт и закроет регистрацию для посторонних.
+
+**Linux или macOS**
 
 ```bash
-git clone git@github.com:feskolech/steamwebauthenticator.git
+git clone https://github.com/feskolech/steamwebauthenticator.git
+cd steamwebauthenticator
+./install.sh
+```
+
+На Linux скрипт предложит установить Docker, если его нет.
+
+**Windows** (сначала запустите Docker Desktop)
+
+```powershell
+git clone https://github.com/feskolech/steamwebauthenticator.git
+cd steamwebauthenticator
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+Скрипт спросит, где открывать сайт:
+
+1. **Только на этом компьютере** - `http://localhost:3100`, больше ничего настраивать не нужно.
+2. **На своём домене** - сертификаты HTTPS получаются и продлеваются сами (Caddy). Домен должен указывать на сервер, порты 80 и 443 должны быть открыты.
+3. **За своим nginx или другим прокси** - пример ниже.
+
+**Обновление:** запустите тот же скрипт ещё раз. Настройки и аккаунты сохранятся.
+
+**Резервная копия:** храните копию `.env` вместе с дампом базы. Без `ENCRYPTION_KEY` из `.env` сохранённые аккаунты не расшифровать.
+
+```bash
+docker compose exec -T mysql sh -c 'MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysqldump -uroot --single-transaction $MYSQL_DATABASE' > backup.sql
+```
+
+## Ручная установка
+
+```bash
+git clone https://github.com/feskolech/steamwebauthenticator.git
 cd steamwebauthenticator
 cp .env.example .env
 ```
@@ -58,6 +122,32 @@ Production containers по умолчанию слушают только localh
 - `/` -> `http://127.0.0.1:3100`
 - `/api` -> `http://127.0.0.1:3101`
 - `/ws` -> `http://127.0.0.1:3101`
+
+```nginx
+server {
+  listen 443 ssl;
+  server_name steam.example.com;
+  # ssl_certificate and ssl_certificate_key go here
+
+  proxy_http_version 1.1;
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto https;
+
+  location /api/telegram/bot/ { return 404; }
+  location /api/ { proxy_pass http://127.0.0.1:3101; }
+  location /ws {
+    proxy_pass http://127.0.0.1:3101;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+  }
+  location / { proxy_pass http://127.0.0.1:3100; }
+}
+```
 
 Рекомендуемая форма production `.env` за reverse proxy:
 
@@ -152,6 +242,7 @@ make dev
 │   └── nginx/nginx.conf     # Пример reverse proxy
 ├── docker-compose.yml
 ├── docker-compose.dev.yml
+├── install.sh / install.ps1  # Установщики
 ├── Makefile
 ├── .env.example
 ├── README.md
@@ -184,6 +275,8 @@ make dev
 - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME` - настройки бота.
 - `BOT_API_SECRET` - общий секрет для внутреннего bot API (заголовок `x-bot-api-secret`). Генерация: `openssl rand -hex 32`. Если пустой, backend использует устаревшую проверку `x-telegram-bot-token` и пишет предупреждение.
 - `STEAM_POLL_INTERVAL_SEC` - интервал auto-confirm polling.
+- `FRONTEND_PORT`, `BACKEND_PORT` - локальные порты, по умолчанию `3100` и `3101`.
+- `COMPOSE_PROFILES=https` вместе с `DOMAIN` - встроенный прокси Caddy с автоматическим HTTPS.
 - `TURNSTILE_ENABLED`, `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` - опциональная защита регистрации через Cloudflare Turnstile.
 - `VITE_TURNSTILE_SITE_KEY` - публичный site key для frontend registration flow. Должен совпадать с `TURNSTILE_SITE_KEY`.
 
@@ -350,29 +443,6 @@ Steam mobile confirmations требуют валидных session tokens (`stea
 ```nginx
 location /api/telegram/bot/ { return 404; }
 ```
-
-## Скриншоты
-
-### Login
-![Login](docs/screenshots/login.png)
-
-### Dashboard
-![Dashboard](docs/screenshots/dashboard.png)
-
-### Accounts
-![Accounts](docs/screenshots/accounts.png)
-
-### Account Detail
-![Account detail](docs/screenshots/account-detail.png)
-
-### Settings
-![Settings](docs/screenshots/settings.png)
-
-### Admin
-![Admin](docs/screenshots/admin.png)
-
-### Logs
-![Logs](docs/screenshots/logs.png)
 
 ## Дополнительные заметки по деплою
 
