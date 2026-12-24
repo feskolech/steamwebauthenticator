@@ -308,7 +308,7 @@ Important operator notes:
 - **Auth**: JWT in HTTP-only cookie.
 - **2FA**: Telegram, passkeys, TOTP authenticator app.
 - **Break-glass recovery**: one-time recovery codes can be generated from settings; using one resets configured 2FA and removes registered passkeys for that user.
-- **Sensitive actions**: password re-confirmation required before `.maFile` export, recovery code reveal, manual Steam session updates, and recovery code regeneration.
+- **Sensitive actions**: password re-confirmation required before `.maFile` export, recovery code reveal, reconnecting an account, manual Steam session updates, QR sign-in, account deletion, and recovery code regeneration. One confirmation lasts 10 minutes.
 - **CSRF**: double-submit protection for mutating endpoints.
 - **Brute-force/DoS**: `rate-limiter-flexible` in auth/write paths.
 - **Shared throttling**: Docker deployments use Redis-backed rate limits with in-memory insurance fallback if Redis is temporarily unavailable; current Compose defaults do not persist limiter state across Redis restarts.
@@ -346,7 +346,7 @@ Deploy frontend and backend together when changing Telegram login polling, becau
 
 ### Approve a Steam QR login
 1. A person opens a Steam QR login on their device and sends you the QR image or `https://s.team/q/...` link.
-2. In the account detail page, paste/upload the QR and re-enter your SteamGuard Web password; or send the image to the linked Telegram bot / use `/qr <link>`.
+2. Press **QR sign-in** on the site, use the camera, a screenshot or the link, choose the account and re-enter your SteamGuard Web password; or send the image to the linked Telegram bot / use `/qr <link>`.
 3. Select one of your own Steam accounts in Telegram. The account approves the QR once and the request expires after two minutes.
 
 The QR itself, mobile token, and `.maFile` secrets never leave the server. The web flow requires sensitive-action password confirmation; Telegram only offers accounts owned by the linked Telegram user.
@@ -460,7 +460,7 @@ docker compose --profile proxy up -d
 ## Testing
 
 - Backend unit/API tests: Jest (`backend/tests/*`).
-- Frontend unit tests: Vitest (`frontend/src/utils/format.test.ts`).
+- Frontend unit tests: Vitest (`frontend/src/**/*.test.ts*`).
 - E2E smoke: Cypress (`frontend/cypress/e2e/smoke.cy.ts`).
 
 For local host runs Cypress may require system dependencies (`Xvfb`). `make test` uses `cypress/included` Docker image to avoid host setup issues.

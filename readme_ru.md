@@ -308,7 +308,7 @@ ENCRYPTION_KEY=<третье сгенерированное значение>
 - **Auth**: JWT в HTTP-only cookie.
 - **2FA**: Telegram, passkeys, TOTP-приложение.
 - **Break-glass recovery**: одноразовые recovery codes можно сгенерировать в Settings; использование recovery code сбрасывает настроенный 2FA и удаляет зарегистрированные passkeys у пользователя.
-- **Sensitive actions**: повторное подтверждение пароля требуется перед `.maFile` export, показом recovery code Steam, ручным обновлением Steam session и регенерацией recovery codes.
+- **Sensitive actions**: повторное подтверждение пароля требуется перед `.maFile` export, показом recovery code Steam, переподключением аккаунта, ручным обновлением Steam session, входом по QR, удалением аккаунта и регенерацией recovery codes. Одного подтверждения хватает на 10 минут.
 - **CSRF**: double-submit защита для mutating endpoints.
 - **Brute-force/DoS**: `rate-limiter-flexible` на auth/write путях.
 - **Shared throttling**: в Docker deployment используется Redis-backed rate limiting с in-memory insurance fallback; текущие Compose defaults не сохраняют limiter state после перезапуска Redis.
@@ -346,7 +346,7 @@ Frontend и backend нужно деплоить вместе при измене
 
 ### Подтверждение Steam QR-входа
 1. Другой человек открывает QR-вход Steam на своём устройстве и отправляет QR-изображение или ссылку `https://s.team/q/...`.
-2. На странице нужного аккаунта вставь/загрузи QR и повторно введи пароль SteamGuard Web; либо отправь изображение привязанному Telegram-боту или используй `/qr <ссылка>`.
+2. Нажми на сайте **Вход по QR**, используй камеру, скриншот или ссылку, выбери аккаунт и повторно введи пароль SteamGuard Web; либо отправь изображение привязанному Telegram-боту или используй `/qr <ссылка>`.
 3. Выбери в Telegram один из своих Steam-аккаунтов. Аккаунт одобрит QR один раз, а запрос истечёт через две минуты.
 
 Сам QR, mobile token и секреты `.maFile` не покидают сервер. Веб-поток требует повторного подтверждения пароля; Telegram показывает только аккаунты владельца привязанного Telegram-пользователя.
@@ -460,7 +460,7 @@ docker compose --profile proxy up -d
 ## Тестирование
 
 - Backend unit/API tests: Jest (`backend/tests/*`).
-- Frontend unit tests: Vitest (`frontend/src/utils/format.test.ts`).
+- Frontend unit tests: Vitest (`frontend/src/**/*.test.ts*`).
 - E2E smoke: Cypress (`frontend/cypress/e2e/smoke.cy.ts`).
 
 Для локальных запусков Cypress могут понадобиться системные зависимости (`Xvfb`). `make test` использует `cypress/included` Docker image, чтобы не требовать настройки хоста.
