@@ -197,6 +197,7 @@ describe('confirmation poller runCycle', () => {
           ? { affectedRows: 1, insertId: 42 }
           : { affectedRows: 0, insertId: 0 }
       );
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
       const post = require('axios').post as jest.Mock;
       post.mockImplementation(() => new Promise(() => undefined));
 

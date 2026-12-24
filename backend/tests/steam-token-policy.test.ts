@@ -192,6 +192,7 @@ describe('sessionNeedsRefresh', () => {
     expect(sessionNeedsRefresh(ma, base(NOW + 900, ['web:community']), NOW)).toBe(true);
   });
   it('true for a mobile refresh token with no stored oauthToken (cookie-only access token)', () => {
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
     const { oauthToken: _omit, ...noOauth } = base(NOW + 900);
     expect(sessionNeedsRefresh(ma, noOauth, NOW)).toBe(true);
   });

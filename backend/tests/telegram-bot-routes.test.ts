@@ -467,6 +467,7 @@ describe('bot API dedicated secret', () => {
 
   it('compares the legacy token timing-safely', async () => {
     envMut.BOT_API_SECRET = '';
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const nodeCrypto = require('node:crypto');
     const spy = jest.spyOn(nodeCrypto, 'timingSafeEqual');
     try {
@@ -479,8 +480,11 @@ describe('bot API dedicated secret', () => {
   });
 
   it('warns about legacy auth once at startup, not on a request', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const Fastify = require('fastify');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { Writable } = require('node:stream');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const botRoutes = require('../src/routes/bot').default;
     const lines: string[] = [];
     const stream = new Writable({

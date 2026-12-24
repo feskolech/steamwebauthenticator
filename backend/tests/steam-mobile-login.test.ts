@@ -1,4 +1,5 @@
 jest.mock('steam-session', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { EventEmitter } = require('events');
   class FakeLoginSession extends EventEmitter {
     static instances: any[] = [];
@@ -29,6 +30,7 @@ jest.mock('steam-session', () => {
   return { LoginSession: FakeLoginSession, LoginApprover: class {} };
 });
 jest.mock('steam-user', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { EventEmitter } = require('events');
   return class FakeSteamUser extends EventEmitter {
     steamID = { getSteamID64: () => '76561198000000001' };

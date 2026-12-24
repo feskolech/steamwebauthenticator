@@ -7,6 +7,7 @@ function fakeRedis() {
   const store = new Map<string, string>();
   return {
     store,
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
     set: jest.fn(async (key: string, value: string, _px: string, _ttl: number, _nx: string) => {
       if (store.has(key)) return null;
       store.set(key, value);

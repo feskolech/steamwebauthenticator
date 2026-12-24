@@ -9,8 +9,10 @@ describe('telegram send queue', () => {
   beforeEach(() => {
     // Fresh module per test: the queue worker is module-level state.
     jest.resetModules();
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
     post = require('axios').post as jest.Mock;
     post.mockReset();
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
     ({ sendTelegramMessage, flushTelegramQueueForTests } = require('../src/services/telegramService'));
     jest.useFakeTimers();
   });
