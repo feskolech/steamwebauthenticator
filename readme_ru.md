@@ -199,7 +199,7 @@ make dev
 - Папки и теги для аккаунтов с фильтрацией на странице аккаунтов.
 - Telegram OAuth-подобный логин через deep-link в бота.
 - Привязка Telegram-аккаунта через `/add=<code>`.
-- Telegram-команды: `/accounts`, `/codes`, `/confirm <trade_id>`, `/qr <Steam QR ссылка>`, `/status`.
+- Telegram-бот с меню на кнопках (`/menu`): коды обновляются сами, входящие с подтверждением и отклонением, вход по QR по фото или ссылке, настройки аккаунтов, уведомления по темам, отключённые аккаунты и тихие часы. Карточки запросов обновляются сами, где бы запрос ни решили.
 - Логин через Passkey/WebAuthn, включая usernameless passkey login, если устройство поддерживает discoverable credentials.
 - Поддержка TOTP-приложений-аутентификаторов.
 - Recovery codes для аварийного восстановления доступа.
@@ -274,6 +274,7 @@ make dev
 - `OPENAPI_ENABLED` - управляет `/api-docs/openapi.json`; по умолчанию включен в dev/test и должен быть выключен в production, если не нужен явно.
 - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME` - настройки бота.
 - `BOT_API_SECRET` - общий секрет для внутреннего bot API (заголовок `x-bot-api-secret`). Генерация: `openssl rand -hex 32`. Если пустой, backend использует устаревшую проверку `x-telegram-bot-token` и пишет предупреждение.
+- `APP_TIMEZONE` - часовой пояс для тихих часов и времени в Telegram, по умолчанию `Europe/Moscow`.
 - `STEAM_POLL_INTERVAL_SEC` - интервал auto-confirm polling.
 - `FRONTEND_PORT`, `BACKEND_PORT` - локальные порты, по умолчанию `3100` и `3101`.
 - `COMPOSE_PROFILES=https` вместе с `DOMAIN` - встроенный прокси Caddy с автоматическим HTTPS.

@@ -199,7 +199,7 @@ Open:
 - Account folders and tags with filtering in the accounts view.
 - Telegram OAuth-like login via bot deep-link.
 - Telegram account linking with `/add=<code>`.
-- Telegram commands: `/accounts`, `/codes`, `/confirm <trade_id>`, `/qr <Steam QR link>`, `/status`.
+- Telegram bot with an inline menu (`/menu`): self-refreshing codes, inbox with approve/reject, QR sign-in from a photo or link, account settings, per-topic notifications, muted accounts and quiet hours. Request cards update themselves when a request is handled anywhere.
 - Passkey/WebAuthn login, including usernameless passkey login when the device supports discoverable credentials.
 - TOTP authenticator app support.
 - Recovery codes for break-glass account recovery.
@@ -274,6 +274,7 @@ Core variables:
 - `OPENAPI_ENABLED` controls `/api-docs/openapi.json`; enabled by default in dev/test and should stay off in production unless explicitly needed.
 - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME` bot settings.
 - `BOT_API_SECRET` shared secret for the internal bot API (`x-bot-api-secret` header). Generate with `openssl rand -hex 32`. If empty, the backend falls back to the legacy `x-telegram-bot-token` check and logs a warning.
+- `APP_TIMEZONE` - time zone for quiet hours and times in Telegram, `Europe/Moscow` by default.
 - `STEAM_POLL_INTERVAL_SEC` auto-confirm polling interval.
 - `FRONTEND_PORT`, `BACKEND_PORT` - local ports, `3100` and `3101` by default.
 - `COMPOSE_PROFILES=https` with `DOMAIN` - built-in Caddy proxy with automatic HTTPS.
