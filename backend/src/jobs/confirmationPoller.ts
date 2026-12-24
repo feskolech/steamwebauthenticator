@@ -18,7 +18,6 @@ import { createUserNotification } from '../services/webhookService';
 import { expireStalePendingByKind } from '../services/confirmationCache';
 import type { AccountRef } from '../services/sessionStore';
 import {
-  reconnectWithoutPassword,
   sessionEvents,
   withAccountSession,
   type SessionTransition
@@ -30,8 +29,6 @@ let running = false;
 /** Auto-confirm attempts per `${accountId}:${confirmationId}`; gives up after MAX_AUTO_CONFIRM_ATTEMPTS failures. */
 const MAX_AUTO_CONFIRM_ATTEMPTS = 5;
 const autoConfirmFailures = new Map<string, number>();
-/** Accounts that already had their one automatic client-token → MobileApp upgrade attempt this process. */
-const upgradeAttempted = new Set<number>();
 /** Last warned polling error per account, so a repeating failure is logged once. */
 const lastWarnedError = new Map<number, string>();
 
@@ -49,16 +46,12 @@ type PollAccountRow = {
   telegram_user_id: string | null;
   telegram_notify_login_codes: number | boolean;
   language: string | null;
-  health_status: string | null;
-  health_reason: string | null;
-  health_fail_count: number | null;
   next_poll_at: Date | string | null;
 };
 
 /** Test hook: clears the in-memory per-process state. */
 export function resetPollerState(): void {
   autoConfirmFailures.clear();
-  upgradeAttempted.clear();
   lastWarnedError.clear();
 }
 
@@ -282,27 +275,6 @@ async function pollAccount(app: FastifyInstance, account: PollAccountRow, ref: A
   await expireStalePendingByKind(account.id, 'other', [...byKind.other]);
 }
 
-/**
- * One-time upgrade of a live client-token session to a MobileApp session (no password needed).
- * Runs outside withAccountSession: reconnectWithoutPassword takes the account lock itself.
- */
-async function maybeUpgradeClientToken(app: FastifyInstance, account: PollAccountRow, ref: AccountRef): Promise<void> {
-  const live = account.health_status === 'attention' && account.health_reason === 'client_token';
-  if (!live || Number(account.health_fail_count ?? 0) > 0 || upgradeAttempted.has(account.id)) {
-    return;
-  }
-  upgradeAttempted.add(account.id);
-  try {
-    await reconnectWithoutPassword(ref, { source: 'poller' });
-    app.log.info({ accountId: account.id }, 'Upgraded client-token session to MobileApp session');
-  } catch (error) {
-    app.log.warn(
-      { accountId: account.id, err: sanitizeErrorForLog(error) },
-      'Automatic MobileApp session upgrade failed'
-    );
-  }
-}
-
 function isDue(account: PollAccountRow, now: Date): boolean {
   if (!account.next_poll_at) {
     return true;
@@ -329,7 +301,7 @@ export async function runCycle(app: FastifyInstance, now: Date = new Date()): Pr
     const accounts = await queryRows<PollAccountRow[]>(
       `SELECT a.id, a.user_id, a.alias, a.auto_confirm_trades, a.auto_confirm_trade_mode, a.auto_confirm_logins,
               a.auto_confirm_delay_sec, u.password_hash, u.telegram_user_id, u.telegram_notify_login_codes, u.language,
-              h.status AS health_status, h.reason AS health_reason, h.fail_count AS health_fail_count, h.next_poll_at
+              h.next_poll_at
        FROM user_accounts a
        JOIN users u ON u.id = a.user_id
        LEFT JOIN account_session_health h ON h.account_id = a.id`
@@ -342,8 +314,6 @@ export async function runCycle(app: FastifyInstance, now: Date = new Date()): Pr
 
       const accountId = Number(account.id);
       const ref: AccountRef = { accountId, userId: Number(account.user_id), passwordHash: account.password_hash };
-
-      await maybeUpgradeClientToken(app, account, ref);
 
       try {
         await pollAccount(app, account, ref);

@@ -234,37 +234,14 @@ describe('confirmation poller runCycle', () => {
     expect(app.log.warn.mock.calls[0][0]).toMatchObject({ accountId: 7 });
   });
 
-  it('upgrades a live client-token account once per process', async () => {
+  it('never starts a Steam sign-in on its own, whatever state an account is in', async () => {
+    // Steam restricted a real account after an unattended sign-in: only a person may start one.
     accounts = [
       account({ id: 7, health_status: 'attention', health_reason: 'client_token', health_fail_count: 0 }),
-      account({ id: 8, health_status: 'ok', health_fail_count: 0 }),
       account({ id: 9, health_status: 'broken', health_reason: 'revoked', health_fail_count: 2 })
     ];
-    (reconnectWithoutPassword as jest.Mock).mockResolvedValue({ status: 'ok', canApproveQr: true });
-    const app = fakeApp();
-
-    await cycle(app);
-    await cycle(app);
-
-    expect(reconnectWithoutPassword).toHaveBeenCalledTimes(1);
-    expect(reconnectWithoutPassword).toHaveBeenCalledWith(
-      { accountId: 7, userId: 3, passwordHash: 'hash' },
-      { source: 'poller' }
-    );
-    expect(app.log.info).toHaveBeenCalledWith({ accountId: 7 }, expect.stringMatching(/upgraded/i));
-  });
-
-  it('logs a failed client-token upgrade once and keeps polling', async () => {
-    accounts = [account({ health_status: 'attention', health_reason: 'client_token', health_fail_count: 0 })];
-    (reconnectWithoutPassword as jest.Mock).mockRejectedValue(new Error('QR approval failed'));
-    const app = fakeApp();
-
-    await cycle(app);
-    await cycle(app);
-
-    expect(reconnectWithoutPassword).toHaveBeenCalledTimes(1);
-    const upgradeWarns = app.log.warn.mock.calls.filter(([, msg]: unknown[]) => /upgrade/i.test(String(msg)));
-    expect(upgradeWarns).toHaveLength(1);
+    await cycle(fakeApp());
+    expect(reconnectWithoutPassword).not.toHaveBeenCalled();
     expect(listConfirmations).toHaveBeenCalledTimes(2);
   });
 
