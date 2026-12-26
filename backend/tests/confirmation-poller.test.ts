@@ -8,7 +8,7 @@ jest.mock('../src/services/steamSessionManager', () => {
   return {
     sessionEvents: new EventEmitter(),
     withAccountSession: jest.fn(),
-    reconnectWithoutPassword: jest.fn()
+    reconnectWithPassword: jest.fn()
   };
 });
 jest.mock('../src/services/steamService', () => ({
@@ -23,7 +23,7 @@ import type { FastifyInstance } from 'fastify';
 import { execute, queryRows } from '../src/db/pool';
 import { env } from '../src/config/env';
 import {
-  reconnectWithoutPassword,
+  reconnectWithPassword,
   sessionEvents,
   withAccountSession
 } from '../src/services/steamSessionManager';
@@ -237,11 +237,11 @@ describe('confirmation poller runCycle', () => {
   it('never starts a Steam sign-in on its own, whatever state an account is in', async () => {
     // Steam restricted a real account after an unattended sign-in: only a person may start one.
     accounts = [
-      account({ id: 7, health_status: 'attention', health_reason: 'client_token', health_fail_count: 0 }),
+      account({ id: 7, health_status: 'attention', health_reason: 'renew_failed', health_fail_count: 0 }),
       account({ id: 9, health_status: 'broken', health_reason: 'revoked', health_fail_count: 2 })
     ];
     await cycle(fakeApp());
-    expect(reconnectWithoutPassword).not.toHaveBeenCalled();
+    expect(reconnectWithPassword).not.toHaveBeenCalled();
     expect(listConfirmations).toHaveBeenCalledTimes(2);
   });
 

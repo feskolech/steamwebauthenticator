@@ -43,13 +43,13 @@ jest.mock('../src/services/steamSessionManager', () => {
   };
 });
 
-jest.mock('../src/services/steamMobileLogin', () => ({
-  loginMobile: jest.fn(),
-  loginMobileWithoutPassword: jest.fn()
+jest.mock('../src/services/steamEnrollmentService', () => ({
+  ...jest.requireActual('../src/services/steamEnrollmentService'),
+  loginWithPassword: jest.fn()
 }));
 
 import { buildApp } from '../src/app';
-import { loginMobile, loginMobileWithoutPassword } from '../src/services/steamMobileLogin';
+import { loginWithPassword } from '../src/services/steamEnrollmentService';
 import { execute, queryRows } from '../src/db/pool';
 import { env } from '../src/config/env';
 import { encryptForUser } from '../src/utils/crypto';
@@ -224,7 +224,7 @@ describe('account and bot API routes', () => {
       if (sql.includes('FROM user_accounts a')) return [accountRow({ has_recovery_code: 0 })];
       return [];
     }) as never);
-    getSessionHealthMock.mockResolvedValue({ status: 'attention', reason: 'client_token', canApproveQr: false });
+    getSessionHealthMock.mockResolvedValue({ status: 'attention', reason: 'renew_failed', canApproveQr: false });
 
     const app = await buildApp();
     const response = await app.inject({
@@ -237,7 +237,7 @@ describe('account and bot API routes', () => {
     expect(getSessionHealthMock).toHaveBeenCalledWith({ accountId: 11, userId: USER_ID, passwordHash: PASSWORD_HASH });
     expect(response.json().items[0].sessionHealth).toEqual({
       status: 'attention',
-      reason: 'client_token',
+      reason: 'renew_failed',
       canApproveQr: false
     });
 
@@ -846,7 +846,7 @@ describe('account and bot API routes', () => {
     (execute as jest.MockedFunction<typeof execute>).mockResolvedValue({ affectedRows: 1, insertId: 0 } as never);
   }
 
-  const mobileSession = {
+  const newSession = {
     steamid: '76561198000000001',
     steamLoginSecure: '76561198000000001||mobile-access',
     sessionid: 'sid',
@@ -855,9 +855,9 @@ describe('account and bot API routes', () => {
     renewCheckedAt: 1
   };
 
-  it('reconnect calls loginMobile with the Steam password and returns sessionHealth', async () => {
+  it('reconnect signs in with the Steam password and returns sessionHealth', async () => {
     reconnectQueryRows();
-    (loginMobile as jest.Mock).mockResolvedValue(mobileSession);
+    (loginWithPassword as jest.Mock).mockResolvedValue(newSession);
 
     const app = await buildApp();
     const csrf = await csrfContext(app);
@@ -872,7 +872,7 @@ describe('account and bot API routes', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(loginMobile).toHaveBeenCalledWith({ accountName: 'main', password: 'steam-pw', sharedSecret: SHARED_SECRET });
+    expect(loginWithPassword).toHaveBeenCalledWith({ accountName: 'main', password: 'steam-pw', sharedSecret: SHARED_SECRET });
     expect(response.json()).toMatchObject({
       success: true,
       steamid: '76561198000000001',
@@ -885,7 +885,7 @@ describe('account and bot API routes', () => {
 
   it('reconnect maps an invalid Steam password to a 400 with its code', async () => {
     reconnectQueryRows();
-    (loginMobile as jest.Mock).mockRejectedValue(
+    (loginWithPassword as jest.Mock).mockRejectedValue(
       Object.assign(new Error('Steam rejected the password'), { code: 'STEAM_INVALID_PASSWORD' })
     );
 
@@ -907,10 +907,29 @@ describe('account and bot API routes', () => {
     await app.close();
   });
 
-  it('session upgrade reconnects without a password and returns sessionHealth', async () => {
+  it('reconnect requires sensitive re-auth', async () => {
     reconnectQueryRows();
-    (loginMobileWithoutPassword as jest.Mock).mockResolvedValue(mobileSession);
 
+    const app = await buildApp();
+    const csrf = await csrfContext(app);
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/accounts/11/reconnect',
+      headers: {
+        cookie: `${sessionCookie({ id: USER_ID, email: 'user@example.com', role: 'user' })}; ${csrf.csrfCookie}`,
+        'csrf-token': csrf.csrfToken
+      },
+      payload: { password: 'steam-pw' }
+    });
+
+    expect(response.json()).toMatchObject({ code: 'SENSITIVE_AUTH_REQUIRED' });
+    expect(loginWithPassword).not.toHaveBeenCalled();
+
+    await app.close();
+  });
+
+  it('there is no way to ask the server for a sign-in without the password', async () => {
+    reconnectQueryRows();
     const app = await buildApp();
     const csrf = await csrfContext(app);
     const response = await app.inject({
@@ -921,56 +940,8 @@ describe('account and bot API routes', () => {
         'csrf-token': csrf.csrfToken
       }
     });
-
-    expect(response.statusCode).toBe(200);
-    expect(loginMobileWithoutPassword).toHaveBeenCalledTimes(1);
-    expect(response.json()).toMatchObject({ sessionHealth: { status: expect.any(String) } });
-
-    await app.close();
-  });
-
-  it.each(['reconnect', 'session/upgrade'])('%s requires sensitive re-auth', async (path) => {
-    reconnectQueryRows();
-
-    const app = await buildApp();
-    const csrf = await csrfContext(app);
-    const response = await app.inject({
-      method: 'POST',
-      url: `/api/accounts/11/${path}`,
-      headers: {
-        cookie: `${sessionCookie({ id: USER_ID, email: 'user@example.com', role: 'user' })}; ${csrf.csrfCookie}`,
-        'csrf-token': csrf.csrfToken
-      },
-      payload: { password: 'steam-pw' }
-    });
-
-    expect(response.json()).toMatchObject({ code: 'SENSITIVE_AUTH_REQUIRED' });
-    expect(loginMobile).not.toHaveBeenCalled();
-    expect(loginMobileWithoutPassword).not.toHaveBeenCalled();
-
-    await app.close();
-  });
-
-  it('session upgrade returns 404 for an account the user does not own', async () => {
-    (queryRows as jest.MockedFunction<typeof queryRows>).mockImplementation((async (sql: string) => {
-      if (sql.includes('FROM users WHERE id')) return [{ id: USER_ID, password_hash: PASSWORD_HASH }];
-      return [];
-    }) as never);
-
-    const app = await buildApp();
-    const csrf = await csrfContext(app);
-    const response = await app.inject({
-      method: 'POST',
-      url: '/api/accounts/99/session/upgrade',
-      headers: {
-        cookie: `${sessionCookie({ id: USER_ID, email: 'user@example.com', role: 'user' })}; ${sensitiveCookie()}; ${csrf.csrfCookie}`,
-        'csrf-token': csrf.csrfToken
-      }
-    });
-
     expect(response.statusCode).toBe(404);
-    expect(loginMobileWithoutPassword).not.toHaveBeenCalled();
-
+    expect(loginWithPassword).not.toHaveBeenCalled();
     await app.close();
   });
 });

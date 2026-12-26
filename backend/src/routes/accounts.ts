@@ -15,7 +15,6 @@ import { listAccountTagsByAccountIds } from '../services/accountOrganizationServ
 import { clearSessionExpiredNotifications } from '../services/sessionNotificationService';
 import {
   getSessionHealth,
-  reconnectWithoutPassword,
   reconnectWithPassword
 } from '../services/steamSessionManager';
 import { pollSoon, type SessionHealth } from '../services/sessionHealth';
@@ -643,39 +642,6 @@ const accountRoutes: FastifyPluginAsync = async (app) => {
       return sendApiError(request, reply, error);
     }
   });
-
-  app.post<{ Params: { accountId: string } }>(
-    '/api/accounts/:accountId/session/upgrade',
-    { preHandler: app.authenticate },
-    async (request, reply) => {
-      if (!requireSensitiveAuth(request, reply)) {
-        return;
-      }
-
-      try {
-        await guardWriteByIp(request.ip);
-      } catch (error: any) {
-        return reply.code(429).send({ message: error.message });
-      }
-
-      const accountId = Number(request.params.accountId);
-      const user = await getUserSecret(request.user.id);
-      try {
-        await getAccountByOwner(request.user.id, accountId);
-      } catch (error: any) {
-        return reply.code(404).send({ message: error.message });
-      }
-
-      const ref = { accountId, userId: user.id, passwordHash: user.password_hash };
-      try {
-        const sessionHealth = await reconnectWithoutPassword(ref, { source: 'web' });
-        await afterReconnect(ref);
-        return { sessionHealth };
-      } catch (error) {
-        return sendApiError(request, reply, error);
-      }
-    }
-  );
 
   app.get<{ Params: { accountId: string } }>(
     '/api/accounts/:accountId/code',

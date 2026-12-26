@@ -16,10 +16,7 @@ jest.mock('../src/services/steamService', () => ({
   sessionNeedsRefresh: jest.fn(() => false),
   canApproveQr: jest.fn(() => true)
 }));
-jest.mock('../src/services/steamMobileLogin', () => ({
-  loginMobile: jest.fn(),
-  loginMobileWithoutPassword: jest.fn()
-}));
+jest.mock('../src/services/steamEnrollmentService', () => ({ loginWithPassword: jest.fn() }));
 jest.mock('../src/services/sessionHealth', () => ({
   ...jest.requireActual('../src/services/sessionHealth'),
   loadHealth: jest.fn(),
@@ -38,7 +35,7 @@ import { execute, queryRows } from '../src/db/pool';
 import { parseMaFile } from '../src/utils/mafile';
 import { forceSaveSession, loadSession } from '../src/services/sessionStore';
 import { refreshSteamSession, sessionNeedsRefresh } from '../src/services/steamService';
-import { loginMobile, loginMobileWithoutPassword } from '../src/services/steamMobileLogin';
+import { loginWithPassword } from '../src/services/steamEnrollmentService';
 import { loadHealth, saveHealth, type HealthRow } from '../src/services/sessionHealth';
 import { sendTelegramMessage } from '../src/services/telegramService';
 import {
@@ -46,7 +43,6 @@ import {
   replaceSessionExpiredNotification
 } from '../src/services/sessionNotificationService';
 import {
-  reconnectWithoutPassword,
   reconnectWithPassword,
   sessionEvents,
   withAccountSession
@@ -55,7 +51,7 @@ import { drainHealthAlerts, registerHealthAlerts } from '../src/services/session
 
 const ref = { accountId: 7, userId: 3, passwordHash: 'hash' };
 const ma = { account_name: 'main', shared_secret: 'shared', identity_secret: 'id', steamid: '76561198000000001' };
-const mobileSession = {
+const newSession = {
   steamid: '76561198000000001',
   steamLoginSecure: '76561198000000001||mobile-access',
   sessionid: 'sid',
@@ -109,13 +105,13 @@ beforeEach(() => {
 describe('reconnect', () => {
   it('reconnect resets health and notifies recovery', async () => {
     health = healthRow({ status: 'broken', reason: 'revoked', failCount: 3, notifiedStatus: 'broken' });
-    (loginMobile as jest.Mock).mockResolvedValue(mobileSession);
+    (loginWithPassword as jest.Mock).mockResolvedValue(newSession);
 
     const result = await reconnectWithPassword(ref, 'steam-pw');
     await drainHealthAlerts();
 
-    expect(loginMobile).toHaveBeenCalledWith({ accountName: 'main', password: 'steam-pw', sharedSecret: 'shared' });
-    expect(forceSaveSession).toHaveBeenCalledWith(ref, mobileSession);
+    expect(loginWithPassword).toHaveBeenCalledWith({ accountName: 'main', password: 'steam-pw', sharedSecret: 'shared' });
+    expect(forceSaveSession).toHaveBeenCalledWith(ref, newSession);
     expect(result.status).toBe('ok');
     expect(health).toMatchObject({ status: 'ok', failCount: 0, notifiedStatus: 'ok' });
     expect(sendTelegramMessage).toHaveBeenCalledTimes(1);
@@ -126,7 +122,7 @@ describe('reconnect', () => {
 
   it('reconnect failure keeps health untouched and rethrows', async () => {
     health = healthRow({ status: 'broken', reason: 'revoked', failCount: 3, notifiedStatus: 'broken' });
-    (loginMobile as jest.Mock).mockRejectedValue(Object.assign(new Error('bad'), { code: 'STEAM_INVALID_PASSWORD' }));
+    (loginWithPassword as jest.Mock).mockRejectedValue(Object.assign(new Error('bad'), { code: 'STEAM_INVALID_PASSWORD' }));
 
     await expect(reconnectWithPassword(ref, 'wrong')).rejects.toMatchObject({ code: 'STEAM_INVALID_PASSWORD' });
     await drainHealthAlerts();
@@ -134,29 +130,6 @@ describe('reconnect', () => {
     expect(forceSaveSession).not.toHaveBeenCalled();
     expect(health).toMatchObject({ status: 'broken', failCount: 3 });
     expect(sendTelegramMessage).not.toHaveBeenCalled();
-  });
-
-  it('reconnectWithoutPassword approves a MobileApp session using the current session', async () => {
-    health = healthRow({ status: 'attention', reason: 'client_token' });
-    (loginMobileWithoutPassword as jest.Mock).mockResolvedValue(mobileSession);
-
-    const result = await reconnectWithoutPassword(ref);
-    await drainHealthAlerts();
-
-    expect(loginMobileWithoutPassword).toHaveBeenCalledWith({ ma, session: { oauthToken: 'web-access' } });
-    expect(forceSaveSession).toHaveBeenCalledWith(ref, mobileSession);
-    expect(result.status).toBe('ok');
-    expect(sendTelegramMessage).not.toHaveBeenCalled();
-  });
-
-  it('reconnectWithoutPassword refreshes a stale session first', async () => {
-    (sessionNeedsRefresh as jest.Mock).mockReturnValue(true);
-    (refreshSteamSession as jest.Mock).mockResolvedValue({ oauthToken: 'fresh-web' });
-    (loginMobileWithoutPassword as jest.Mock).mockResolvedValue(mobileSession);
-
-    await reconnectWithoutPassword(ref);
-
-    expect(loginMobileWithoutPassword).toHaveBeenCalledWith({ ma, session: { oauthToken: 'fresh-web' } });
   });
 });
 
@@ -185,7 +158,7 @@ describe('health alerts', () => {
   });
 
   it('first health write that is not broken sends nothing', async () => {
-    sessionEvents.emit('transition', { accountId: 7, userId: 3, from: null, to: 'attention', reason: 'client_token' });
+    sessionEvents.emit('transition', { accountId: 7, userId: 3, from: null, to: 'attention', reason: 'steam_unavailable' });
     sessionEvents.emit('transition', { accountId: 7, userId: 3, from: null, to: 'ok', reason: null });
     await drainHealthAlerts();
     expect(sendTelegramMessage).not.toHaveBeenCalled();
@@ -204,7 +177,7 @@ describe('health alerts', () => {
 
   it('a re-break after recovery notifies again', async () => {
     health = healthRow({ status: 'broken', reason: 'revoked', failCount: 1, notifiedStatus: 'broken' });
-    (loginMobile as jest.Mock).mockResolvedValue(mobileSession);
+    (loginWithPassword as jest.Mock).mockResolvedValue(newSession);
     await reconnectWithPassword(ref, 'pw');
     await drainHealthAlerts();
 
@@ -224,8 +197,8 @@ describe('health alerts', () => {
     await drainHealthAlerts();
     expect(health).toMatchObject({ notifiedStatus: 'broken' });
 
-    health = { ...(health as HealthRow), status: 'attention', reason: 'client_token', failCount: 0 };
-    sessionEvents.emit('transition', { accountId: 7, userId: 3, from: 'broken', to: 'attention', reason: 'client_token' });
+    health = { ...(health as HealthRow), status: 'attention', reason: 'steam_unavailable', failCount: 0 };
+    sessionEvents.emit('transition', { accountId: 7, userId: 3, from: 'broken', to: 'attention', reason: 'steam_unavailable' });
     await drainHealthAlerts();
     expect(health).toMatchObject({ notifiedStatus: 'attention' });
 

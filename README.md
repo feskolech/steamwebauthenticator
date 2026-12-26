@@ -428,6 +428,10 @@ Generic webhook payload shape:
 
 ## Steam confirmations notes
 
+Reconnecting an account signs in to Steam as the desktop client, with the password and a generated guard code. Such a session handles codes, trades, market listings and sign-in requests, and refreshes itself for as long as its token is valid. It cannot approve QR sign-ins: only sessions imported from the mobile app or a `.maFile` can.
+
+The server never signs in as the mobile app and never signs in on its own: Steam temporarily restricted a real account after such sign-ins from a data center. Any new sign-in from a server can still look suspicious to Steam, so reconnect only when a session is broken, and do not repeat failed attempts.
+
 Steam mobile confirmations require valid session tokens (`steamLoginSecure`, `sessionid`, optional `oauthToken`).
 You can set/update them in account detail page (`/accounts/:id`) or they are imported if present in `.maFile` session payload.
 

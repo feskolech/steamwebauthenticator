@@ -2,7 +2,6 @@ import { randomUUID } from 'crypto';
 import SteamTotp from 'steam-totp';
 import SteamUser from 'steam-user';
 import type { MaFile, SteamSessionState } from '../utils/mafile';
-import { loginMobile } from './steamMobileLogin';
 
 const ENROLLMENT_TTL_MS = 15 * 60 * 1000;
 const LOGIN_TIMEOUT_MS = 40_000;
@@ -11,8 +10,6 @@ type PendingSteamEnrollment = {
   id: string;
   userId: number;
   accountName: string;
-  /** Kept in memory only until finish (TTL-bounded) to log in as MobileApp with the new shared_secret. */
-  password: string;
   steamid: string;
   sharedSecret: string;
   identitySecret: string;
@@ -284,6 +281,48 @@ async function loginToSteam(params: {
   );
 }
 
+const LOGIN_ERRORS: Array<[RegExp, string, string]> = [
+  [/InvalidPassword/, 'STEAM_INVALID_PASSWORD', 'Steam rejected the password'],
+  [/RateLimitExceeded|AccountLoginDeniedThrottle/, 'STEAM_RATE_LIMITED', 'Too many Steam login attempts. Try again later.'],
+  [/TwoFactorCodeMismatch|InvalidLoginAuthCode/, 'STEAM_GUARD_INVALID', 'Steam rejected the generated Steam Guard code']
+];
+
+/**
+ * Signs in as the Steam desktop client with the password and a generated guard code.
+ * Never sign in as the mobile app from the server: Steam restricted a real account after both such sign-ins.
+ */
+export async function loginWithPassword(params: {
+  accountName: string;
+  password: string;
+  sharedSecret: string;
+}): Promise<SteamSessionState> {
+  try {
+    const { client, session } = await loginToSteam({
+      accountName: params.accountName,
+      password: params.password,
+      totpCodeProvider: () => SteamTotp.generateAuthCode(params.sharedSecret)
+    });
+    closeClient(client);
+    if (!session) {
+      throw new Error('Steam login succeeded, but session cookies are unavailable');
+    }
+    return session;
+  } catch (error) {
+    if (error instanceof SteamEnrollmentError && error.code === 'STEAM_GUARD_REQUIRED') {
+      throw new SteamEnrollmentError({
+        code: 'STEAM_GUARD_UNSUPPORTED',
+        message: 'Steam asks for an email code, but this account is expected to use the mobile authenticator'
+      });
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    const known = LOGIN_ERRORS.find(([pattern]) => pattern.test(message));
+    if (known) {
+      throw new SteamEnrollmentError({ code: known[1], message: known[2] });
+    }
+    throw error;
+  }
+}
+
 async function addAuthenticator(client: any): Promise<AddAuthenticatorResponse> {
   return await new Promise<AddAuthenticatorResponse>((resolve, reject) => {
     client.enableTwoFactor((error: Error | null, response: AddAuthenticatorResponse | undefined) => {
@@ -390,7 +429,6 @@ export async function startSteamEnrollment(params: {
       id: pendingId,
       userId: params.userId,
       accountName: params.accountName,
-      password: params.password,
       steamid,
       sharedSecret: String(enrollResponse.shared_secret),
       identitySecret: String(enrollResponse.identity_secret),
@@ -449,19 +487,7 @@ export async function finishSteamEnrollment(params: {
     throw new Error(error?.message || 'Failed to finalize mobile authenticator');
   }
 
-  let session = pending.session ?? null;
-  try {
-    // A MobileApp session can approve QR logins and renew itself; the steam-user one cannot.
-    session = await loginMobile({
-      accountName: pending.accountName,
-      password: pending.password,
-      sharedSecret: pending.sharedSecret
-    });
-  } catch (error: any) {
-    // The authenticator is already active: keep the steam-user session rather than failing enrollment.
-    const code = typeof error?.code === 'string' ? ` (${error.code})` : '';
-    console.warn(`MobileApp login after enrollment failed${code}; keeping the client session.`);
-  }
+  const session = pending.session ?? null;
 
   const ma: MaFile = {
     account_name: pending.accountName,

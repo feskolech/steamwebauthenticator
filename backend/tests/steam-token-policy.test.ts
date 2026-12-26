@@ -4,6 +4,9 @@ let renewMode: 'true' | 'false' | 'throw' = 'true';
 const hanging = new Set<string>();
 const never = () => new Promise<never>(() => undefined);
 
+const DEFAULT_COOKIES = ['steamLoginSecure=76561198000000000%7C%7Ccookie.token.x; Path=/', 'sessionid=abc123; Path=/'];
+let cookies = DEFAULT_COOKIES;
+
 jest.mock('steam-session', () => {
   class LoginSession {
     refreshToken?: string;
@@ -25,10 +28,7 @@ jest.mock('steam-session', () => {
     });
     getWebCookies = jest.fn(async () => {
       if (hanging.has('getWebCookies')) return never();
-      return [
-        'steamLoginSecure=76561198000000000%7C%7Ccookie.token.x; Path=/',
-        'sessionid=abc123; Path=/'
-      ];
+      return cookies;
     });
     constructor(public platform: number) {
       created.push({ platform, inst: this });
@@ -60,6 +60,7 @@ const ma = { shared_secret: 's', identity_secret: 'i', steamid: '765611980000000
 
 beforeEach(() => {
   created.length = 0;
+  cookies = DEFAULT_COOKIES;
   renewMode = 'true';
   hanging.clear();
   jest.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -68,21 +69,35 @@ beforeEach(() => {
 describe('platformForToken', () => {
   it('maps audiences to platforms', () => {
     expect(platformForToken(jwt({ aud: MOBILE_AUD, exp: NOW }))).toBe('MobileApp');
-    expect(platformForToken(jwt({ aud: CLIENT_AUD, exp: NOW }))).toBe('SteamClient');
+    expect(platformForToken(jwt({ aud: CLIENT_AUD, exp: NOW }))).toBe('WebBrowser');
     expect(platformForToken(jwt({ aud: ['web'], exp: NOW }))).toBe('WebBrowser');
     expect(platformForToken(undefined)).toBe('WebBrowser');
   });
 });
 
 describe('refreshSteamSession', () => {
-  it('client token refreshes as SteamClient', async () => {
-    const refreshToken = jwt({ aud: CLIENT_AUD, exp: NOW + 200 * DAY });
-    await refreshSteamSession(ma, { refreshToken }, { now: NOW });
-    expect(created[0].platform).toBe(1);
+  it('desktop token refreshes through the website and is never renewed directly', async () => {
+    const refreshToken = jwt({ aud: CLIENT_AUD, exp: NOW + 10 * DAY });
+    const result = await refreshSteamSession(ma, { refreshToken }, { now: NOW });
+    expect(created[0].platform).toBe(2);
+    expect(created[0].inst.refreshAccessToken).not.toHaveBeenCalled();
+    expect(created[0].inst.renewRefreshToken).not.toHaveBeenCalled();
+    expect(result.refreshToken).toBe(refreshToken);
+  });
+
+  it('takes the steamcommunity.com cookies out of the whole set', async () => {
+    cookies = [
+      'steamLoginSecure=1%7C%7Cstore; Path=/; Domain=store.steampowered.com',
+      'steamLoginSecure=1%7C%7Ccommunity; Path=/; Domain=steamcommunity.com',
+      'sessionid=s1; Domain=store.steampowered.com',
+      'sessionid=c1; Domain=steamcommunity.com'
+    ];
+    const result = await refreshSteamSession(ma, { refreshToken: jwt({ aud: CLIENT_AUD, exp: NOW + 200 * DAY }) }, { now: NOW });
+    expect(result).toMatchObject({ steamLoginSecure: '1||community', sessionid: 'c1' });
   });
 
   it('renews when expiring within 30 days and not checked today', async () => {
-    const refreshToken = jwt({ aud: CLIENT_AUD, exp: NOW + 10 * DAY });
+    const refreshToken = jwt({ aud: MOBILE_AUD, exp: NOW + 10 * DAY });
     const result = await refreshSteamSession(ma, { refreshToken, renewCheckedAt: NOW - 2 * DAY }, { now: NOW });
     expect(created[0].inst.renewRefreshToken).toHaveBeenCalledTimes(1);
     expect(result.refreshToken).toBe('NEW.REFRESH.TOKEN');
@@ -90,7 +105,7 @@ describe('refreshSteamSession', () => {
   });
 
   it('does not renew twice within 24h', async () => {
-    const refreshToken = jwt({ aud: CLIENT_AUD, exp: NOW + 10 * DAY });
+    const refreshToken = jwt({ aud: MOBILE_AUD, exp: NOW + 10 * DAY });
     await refreshSteamSession(ma, { refreshToken, renewCheckedAt: NOW - 3600 }, { now: NOW });
     expect(created[0].inst.renewRefreshToken).not.toHaveBeenCalled();
   });
@@ -103,7 +118,7 @@ describe('refreshSteamSession', () => {
 
   it('records renewFailedAt when renewal throws but still refreshes', async () => {
     renewMode = 'throw';
-    const refreshToken = jwt({ aud: CLIENT_AUD, exp: NOW + 10 * DAY });
+    const refreshToken = jwt({ aud: MOBILE_AUD, exp: NOW + 10 * DAY });
     const result = await refreshSteamSession(ma, { refreshToken }, { now: NOW });
     expect(result.renewFailedAt).toBe(NOW);
     expect(result.renewCheckedAt).toBe(NOW);
@@ -112,14 +127,14 @@ describe('refreshSteamSession', () => {
   });
 
   it('clears renewFailedAt when renewal succeeds', async () => {
-    const refreshToken = jwt({ aud: CLIENT_AUD, exp: NOW + 10 * DAY });
+    const refreshToken = jwt({ aud: MOBILE_AUD, exp: NOW + 10 * DAY });
     const result = await refreshSteamSession(ma, { refreshToken, renewFailedAt: NOW - 5 * DAY }, { now: NOW });
     expect(result.renewFailedAt).toBeUndefined();
   });
 
   it('leaves renewFailedAt unchanged when renew returns false', async () => {
     renewMode = 'false';
-    const refreshToken = jwt({ aud: CLIENT_AUD, exp: NOW + 10 * DAY });
+    const refreshToken = jwt({ aud: MOBILE_AUD, exp: NOW + 10 * DAY });
     const result = await refreshSteamSession(ma, { refreshToken, renewFailedAt: NOW - 5 * DAY }, { now: NOW });
     expect(result.renewFailedAt).toBe(NOW - 5 * DAY);
   });
@@ -164,7 +179,7 @@ describe('refreshSteamSession timeouts', () => {
   it('a hung renewRefreshToken times out and the refresh still completes', async () => {
     jest.useFakeTimers();
     hanging.add('renewRefreshToken');
-    const refreshToken = jwt({ aud: CLIENT_AUD, exp: NOW + 10 * DAY });
+    const refreshToken = jwt({ aud: MOBILE_AUD, exp: NOW + 10 * DAY });
     const pending = refreshSteamSession(ma, { refreshToken }, { now: NOW });
     await jest.advanceTimersByTimeAsync(20_000);
     const result = await pending;

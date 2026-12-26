@@ -37,7 +37,7 @@ const DEFAULT_MESSAGE: Record<ApiErrorCode, string> = {
   SESSION_BUSY: 'This account is busy. Please try again.',
   QR_EXPIRED: 'The Steam login QR code has expired. Scan a fresh one.',
   QR_INVALID: 'The QR code is not a valid Steam login challenge.',
-  QR_NEEDS_MOBILE_TOKEN: 'A current Steam Mobile session is required. Reconnect this account and try again.',
+  QR_NEEDS_MOBILE_TOKEN: 'This session cannot approve QR sign-ins. Sign in with the login and password and approve the request here.',
   STEAM_INVALID_PASSWORD: 'Steam rejected the password.',
   STEAM_RATE_LIMITED: 'Steam is rate limiting login attempts. Please wait and try again.',
   STEAM_GUARD_INVALID: 'Steam rejected the generated Steam Guard code.',
@@ -61,7 +61,7 @@ export class ApiError extends Error {
   }
 }
 
-/** Coded Steam login errors (steamMobileLogin.SteamLoginError) keep their code and message. */
+/** Coded Steam login errors (steamEnrollmentService) keep their code and message. */
 const PASSTHROUGH_CODES = new Set<ApiErrorCode>([
   'STEAM_INVALID_PASSWORD',
   'STEAM_RATE_LIMITED',

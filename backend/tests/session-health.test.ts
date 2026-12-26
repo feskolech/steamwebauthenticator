@@ -24,10 +24,10 @@ describe('nextHealth', () => {
     expect(row.lastOkAt).toEqual(now);
   });
 
-  it('success without QR capability needs attention', () => {
-    expect(nextHealth(null, success({ canApproveQr: false }), now, 20)).toMatchObject({
-      status: 'attention', reason: 'client_token'
-    });
+  it('a desktop session is healthy, and warns only shortly before it ends', () => {
+    const at = (days: number) => success({ canApproveQr: false, refreshExpiresAt: new Date(now.getTime() + days * day) });
+    expect(nextHealth(null, at(100), now, 20)).toMatchObject({ status: 'ok', reason: null });
+    expect(nextHealth(null, at(5), now, 20)).toMatchObject({ status: 'attention', reason: 'renew_failed' });
   });
 
   it('renew failure matters only when expiry is within 7 days', () => {
@@ -85,8 +85,12 @@ describe('classifySteamError', () => {
 });
 
 describe('toApiHealth', () => {
-  it('no health row and no QR-capable token reports attention/client_token', () => {
-    expect(toApiHealth(null, false, null)).toEqual({ status: 'attention', reason: 'client_token', canApproveQr: false });
+  it('a desktop session is ok without a health row and with a row left by v2.0.0', () => {
+    expect(toApiHealth(null, false, null)).toEqual({ status: 'ok', canApproveQr: false });
+    const legacy = { ...okRow, status: 'attention', reason: 'client_token' } as unknown as HealthRow;
+    const health = toApiHealth(legacy, false, null);
+    expect(health.status).toBe('ok');
+    expect(health.reason).toBeUndefined();
   });
 
   it('no health row with a QR-capable token reports ok', () => {

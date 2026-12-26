@@ -134,7 +134,7 @@ CODE_TEXT = {
     'STEAM_UNAVAILABLE': 'steam_unavailable',
     'SESSION_BUSY': 'session_busy',
     'SESSION_BROKEN': 'session_broken',
-    'QR_NEEDS_MOBILE_TOKEN': 'session_broken',
+    'QR_NEEDS_MOBILE_TOKEN': 'qr_unavailable',
     'QR_EXPIRED': 'qr_expired',
     'QR_INVALID': 'qr_invalid',
     'CONFIRMATION_GONE': 'already_handled',

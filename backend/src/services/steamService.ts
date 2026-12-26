@@ -22,7 +22,7 @@ const SESSION_REFRESH_SKEW_SEC = 300;
 const RENEW_WINDOW_SEC = 30 * 86400;
 const RENEW_CHECK_INTERVAL_SEC = 86400;
 
-export type TokenPlatform = 'MobileApp' | 'SteamClient' | 'WebBrowser';
+export type TokenPlatform = 'MobileApp' | 'WebBrowser';
 
 export type SteamConfirmation = {
   id: string;
@@ -85,6 +85,12 @@ function accessTokenFromCookieToken(value: string | undefined): string | undefin
   return token.split('.').length >= 2 ? token : undefined;
 }
 
+/** The website route returns one set of cookies per Steam domain; confirmations live on steamcommunity.com. */
+function communityFirst(cookies: string[]): string[] {
+  const rank = (cookie: string) => (/domain=\.?steamcommunity\.com/i.test(cookie) ? 0 : 1);
+  return [...cookies].sort((a, b) => rank(a) - rank(b));
+}
+
 export function parseCookieValue(cookies: string[], name: string): string | undefined {
   const normalizedName = `${name}=`;
   for (const cookie of cookies) {
@@ -128,9 +134,8 @@ export function platformForToken(token: string | undefined): TokenPlatform {
   if (audiences.includes('mobile')) {
     return 'MobileApp';
   }
-  if (audiences.includes('client')) {
-    return 'SteamClient';
-  }
+  // Desktop-client tokens take the website route: Steam answers AccessDenied to a direct refresh of them
+  // unless it comes over a logged-in Steam client connection.
   return 'WebBrowser';
 }
 
@@ -598,8 +603,8 @@ export async function refreshSteamSession(
   const cookies: string[] = await withSteamTimeout<string[]>(loginSession.getWebCookies());
   const steamid =
     loginSession.steamID?.getSteamID64?.() ?? resolveSteamId(ma, session);
-  const steamLoginSecure = parseCookieValue(cookies, 'steamLoginSecure') ?? session?.steamLoginSecure;
-  const sessionid = parseCookieValue(cookies, 'sessionid') ?? session?.sessionid;
+  const steamLoginSecure = parseCookieValue(communityFirst(cookies), 'steamLoginSecure') ?? session?.steamLoginSecure;
+  const sessionid = parseCookieValue(communityFirst(cookies), 'sessionid') ?? session?.sessionid;
 
   if (!steamLoginSecure || !sessionid) {
     throw new Error('Steam session refresh failed to return web cookies.');

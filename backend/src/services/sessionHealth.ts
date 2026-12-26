@@ -3,7 +3,6 @@ import { execute, queryRows } from '../db/pool';
 export type HealthStatus = 'ok' | 'refreshing' | 'attention' | 'broken';
 export type HealthReason =
   | 'revoked'
-  | 'client_token'
   | 'renew_failed'
   | 'no_refresh_token'
   | 'steam_unavailable';
@@ -70,11 +69,9 @@ export function nextHealth(
   if (event.type === 'success') {
     let status: HealthStatus = 'ok';
     let reason: HealthReason | null = null;
-    if (!event.canApproveQr) {
-      status = 'attention';
-      reason = 'client_token';
-    } else if (
-      event.renewFailed &&
+    // Only mobile sessions renew their refresh token; the others simply end with it and need a warning in time.
+    if (
+      (event.renewFailed || !event.canApproveQr) &&
       event.refreshExpiresAt &&
       event.refreshExpiresAt.getTime() - now.getTime() <= RENEW_WARN_MS
     ) {
@@ -194,14 +191,14 @@ export function toApiHealth(
 ): SessionHealth {
   if (!row) {
     // Never polled yet: report what a success would record for this token.
-    const out: SessionHealth = canApproveQr
-      ? { status: 'ok', canApproveQr }
-      : { status: 'attention', canApproveQr, reason: 'client_token' };
+    const out: SessionHealth = { status: 'ok', canApproveQr };
     if (refreshExpiresAt) out.refreshTokenExpiresAt = refreshExpiresAt.toISOString();
     return out;
   }
-  const out: SessionHealth = { status: row.status, canApproveQr };
-  if (row.reason) out.reason = row.reason;
+  // v2.0.0 flagged desktop sessions as a problem; such rows stay until the next refresh.
+  const legacy = (row.reason as string | null) === 'client_token';
+  const out: SessionHealth = { status: legacy ? 'ok' : row.status, canApproveQr };
+  if (row.reason && !legacy) out.reason = row.reason;
   if (refreshExpiresAt) out.refreshTokenExpiresAt = refreshExpiresAt.toISOString();
   if (row.lastOkAt) out.lastRefreshAt = row.lastOkAt.toISOString();
   if (row.lastErrorAt) out.lastErrorAt = row.lastErrorAt.toISOString();

@@ -38,7 +38,7 @@ export type Account = {
 export type SessionHealth = {
   status: 'ok' | 'refreshing' | 'attention' | 'broken';
   canApproveQr: boolean;
-  reason?: 'revoked' | 'client_token' | 'renew_failed' | 'no_refresh_token' | 'steam_unavailable';
+  reason?: 'revoked' | 'renew_failed' | 'no_refresh_token' | 'steam_unavailable';
   refreshTokenExpiresAt?: string;
   lastRefreshAt?: string;
   lastErrorAt?: string;
